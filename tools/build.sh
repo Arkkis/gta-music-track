@@ -10,7 +10,8 @@ lib=("/libpath:$msvc/vc/tools/msvc/$v/lib/x86" "/libpath:$msvc/kits/10/lib/$k/uc
 mkdir -p "$root/build"; cd "$root/build"
 clang-cl --target=i686-pc-windows-msvc /nologo /O2 /Oy- /MT /EHsc /W3 /GS- -fuse-ld=lld "${inc[@]}" /std:c++17 /D_CRT_SECURE_NO_WARNINGS \
 	/LD "$root"/src/*.cpp /Fe:musictrack.asi /link "${lib[@]}" winmm.lib dsound.lib shell32.lib /nologo
+llvm-rc -no-preprocess -fo gtamusic.res "$(realpath --relative-to=. "$root/helper/gtamusic.rc")"	# relative: llvm-rc takes /data... for a flag
 clang-cl --target=i686-pc-windows-msvc /nologo /O2 /MT /EHsc /W3 /GS- -fuse-ld=lld "${inc[@]}" /std:c++17 /D_CRT_SECURE_NO_WARNINGS \
-	"$root"/helper/gtamusic.cpp /Fe:GTAMusic.exe /link "${lib[@]}" winmm.lib user32.lib /subsystem:windows /nologo
-rm -f *.obj musictrack.lib musictrack.exp
+	"$root"/helper/gtamusic.cpp gtamusic.res /Fe:GTAMusic.exe /link "${lib[@]}" winmm.lib user32.lib /subsystem:windows /nologo
+rm -f *.obj *.res musictrack.lib musictrack.exp
 echo "BUILD OK (build/musictrack.asi $(stat -c %s musictrack.asi) bytes, build/GTAMusic.exe $(stat -c %s GTAMusic.exe) bytes)"
