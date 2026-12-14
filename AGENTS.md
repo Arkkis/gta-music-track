@@ -1,114 +1,91 @@
 # gta-music-track
 
-musictrack.asi puts GTA's music on an audio output of its own, so OBS can record it as a separate track. The player hears no difference.
+musictrack.asi plays GTA's music from a process of its own, `GTAMusic.exe`, so OBS can record it as a separate track with
+per-application capture. It needs no setup: no virtual sink, cable, loopback or INI. The player hears no difference.
 
-Status: GTA III 1.0 works and is tested under Wine/PipeWire. VC and SA are not done yet (see the end of this file).
+Status: GTA III 1.0 is done and tested under Wine/PipeWire, waiting for the owner's hand test. VC is paused, unfinished
+(commit 72b5597). SA is not started.
 
 ## Layout
 
 | Path | What it is |
 |---|---|
-| `src/musictrack.cpp` | The whole plugin, built to `build/musictrack.asi` |
-| `musictrack.ini` | Goes beside the ASI: output device name, and which music goes to it |
-| `tools/build.sh` | 32-bit MSVC-ABI DLL built with clang-cl against `/opt/msvc`, as in gta-coop-core |
-| `tools/run.sh iii [-t s] [VAR=val…]` | Runs the 1.0 exe under Wine on Xvfb :96, with sound, in `sandbox/iii/` (own prefix, copied data; the Steam install is never written). The options are listed in the script's header. |
-| `iii/game.env` | The game's run settings |
-| `iii/local.env` | Untracked: `STEAM=`, `EXE=` paths |
+| `src/musictrack.cpp` | Miles hooks, settings file, starting the helper, test switches. Built with the two below to `build/musictrack.asi` |
+| `src/fakeds.cpp` | A fake DirectSound device: the music driver's output, handed to the helper through `src/ring.h` |
+| `src/menu.cpp` | The two rows on the game's Audio Setup page (III 1.0 only) |
+| `src/ring.h` | The shared memory between the ASI and the helper |
+| `helper/gtamusic.cpp` | `build/GTAMusic.exe`: plays the music on the default output |
+| `tools/build.sh` | 32-bit MSVC-ABI build with clang-cl against `/opt/msvc`, as in gta-coop-core |
+| `tools/run.sh iii [-t s] [VAR=val…]` | Runs the 1.0 exe under Wine on Xvfb :96, with sound, in `sandbox/iii/` (own prefix and Documents, copied data; the Steam install is never written). Options in the script's header |
+| `iii/game.env`, `iii/local.env` | The game's run settings; untracked `STEAM=`, `EXE=` paths |
 
 Nothing in the repo is Rockstar code. re3 was read for understanding only.
 
-## Design (III; VC uses the same Miles calls)
+## Design (III)
 
-The game plays everything through Miles 6 (`mss32.dll`): one digital driver, and its samples and streams on it. All music is a stream.
+Why a process: OBS's per-application capture is per process. On Windows it is WASAPI process loopback with the target's
+process tree included; on Linux the PipeWire application capture plugin matches a stream's `application.name` /
+`application.process.binary`. A stream inside the game process cannot be told apart, so the music has to come from another
+process.
 
-The plugin swaps the exe's import slots for five Miles functions, found by name, so any exe version that imports them works. Each hook chains to whatever the slot held before.
+1. The game plays everything through Miles 6 (`mss32.dll`), all music as streams. The plugin swaps the exe's import slots for
+   `AIL_open_digital_driver`, `AIL_open_stream`, `AIL_close_digital_driver`, `AIL_digital_handle_release/reacquire`.
+2. Before the game's driver opens, it sets Miles preference 38 (DIG_DS_CREATION_HANDLER) to `DsCreate`. That calls the real
+   `DirectSoundCreate`, except for the sentinel device `MusicDevice()`, which gets the fake device.
+3. After the game's driver opens, a second driver opens on the sentinel with the same format: the music driver.
+4. Music streams (`IsMusic`, by file name) open on the music driver, but only when the option is on and the helper's
+   heartbeat is fresh. Volume, pan, pause, seeking act on the stream handle, so they behave as before.
+5. The fake buffer's play cursor runs on QPC. A pump thread every 4 ms copies what the cursor passed into the ring
+   (`Local\GTAMusicTrack_<game pid>`), with the buffer's volume and pan applied.
+6. `GTAMusic.exe <pid>` is started suspended in a kill-on-close job, then relaunches itself as `<pid> play` so the player
+   is not in the game's process tree (else Windows OBS capturing the game would hear the music too). It plays the ring
+   through waveOut (4 × 15 ms buffers, catches up past 120 ms), keeps a minimized window "GTA Music" for OBS's window list,
+   and exits when the game process ends.
 
-| Hooked function | What the hook does |
-|---|---|
-| `_AIL_open_digital_driver@16` | After the game's driver opens, opens a second driver for music with the same format |
-| `_AIL_open_stream@12` | Opens a stream on the music driver when its file is music (`IsMusic`, by file name) |
-| `_AIL_close_digital_driver@4` | Closes the music driver along with the game's |
-| `_AIL_digital_handle_release@4` | Releases the music driver along with the game's (focus loss) |
-| `_AIL_digital_handle_reacquire@4` | Reacquires the music driver along with the game's |
+Which files are music: the station WAVs, `mp3\*`, `MISCOM.WAV`, `END.MP3`; a cutscene's `AUDIO\*.MP3` (also has its
+dialogue) only with the cutscene option.
 
-- **Why the game sounds the same:** volume, pan, pause, retune and seeking all act on the stream handle, so they behave exactly as before.
-- **Which files count as music:**
-  - the station WAVs (HEAD, CLASS, KJAH, RISE, LIPS, GAME, MSX, FLASH, CHAT);
-  - `mp3\*` (the MP3 player);
-  - `MISCOM.WAV` and `END.MP3` (jingles and credits);
-  - optionally a cutscene's `AUDIO\*.MP3`, which also carries its dialogue.
-- **If anything is missing** (the import, the device, or the driver open), the music stays on the game's output, and `musictrack.log` beside the exe says why.
+If anything is missing (import, helper, driver open), the music stays on the game's output and `musictrack.log` beside the
+exe says why.
 
-**Gotcha: Miles' DIG_USE_WAVEOUT preference (15) is one global, and it is read while audio plays, not only at open.**
+**Gotcha: Miles' DIG_USE_WAVEOUT (15) is one global and read while audio plays.** A waveOut music driver beside a DS game
+driver crashed mss32. Both drivers must be DirectSound, hence the creation handler instead of a waveOut driver.
 
-- What happened: opening the music driver on waveOut by flipping it around the open crashed mss32 (0x211117E7, null DirectSound object) as soon as a stream played.
-- Rule: the music driver has to be the same kind as the game's.
-  - On DirectSound, `AIL_waveOutOpen` takes a `GUID*` of the device, null meaning the default.
-  - The plugin finds that GUID by matching the INI name, as a substring, against the `DirectSoundEnumerateA` descriptions.
+## Menu and settings (III 1.0, exe entry 0x1c1e70)
 
-## Test switch (III 1.0 only, exe entry 0x1c1e70)
+- Rows "MUSIC ON OWN TRACK" and "CUTSCENES ON MUSIC TRACK" are inserted at rows 6-7 of page 5 (Audio Setup) in the page
+  table 0x611930, as CHANGEMENU rows to pages 22/23 (unused PS2 pages; the coop mods use 19-21 and 28-33).
+- The call sites of the menu's Process (0x48C8A4, 0x48E721) are hooked; when the screen became 22/23 the option toggles,
+  the screen goes back to 5 on the same row, and the settings save. Labels come from a `CText::Get` hook (0x52C5A0) that
+  chains with another hook already there.
+- Settings: `<Documents>\GTA3 User Files\musictrack.set`, `separate=1`, `cutscenes=0` by default. A change applies to the
+  next music stream that opens (next station, track or cutscene).
 
-Command:
+## Test switches (III 1.0 only)
 
-```
-MUSICTRACK_TEST_TRACK=<station 0-8> MUSICTRACK_TEST_DELAY=<s>
-```
+- `MUSICTRACK_TEST_TRACK=<station 0-8> MUSICTRACK_TEST_DELAY=<s>`: plays a station after the delay, from the game's thread
+  inside its `PeekMessageA`.
+- `MUSICTRACK_TEST_MENU=1`: opens Audio Setup on the first new row; `=2` also picks the rows every 5 s (4 picks).
+- `MUSICTRACK_DEBUG=1`: levels sent to the helper in `musictrack.log`, and `scripts\GTAMusic.log` from the helper.
+- run.sh environment (not arguments): `MUSICTRACK_SET='separate=0\n'` writes the test Documents' settings file.
+- Wait for the previous run: `until ! pgrep -f "Xvfb :96"`. Screenshots: `import -window root -display :96 x.png`.
+- Measuring: `pw-record --target <stream>` read silence here; move the helper's sink-input to a second null sink
+  (`pactl move-sink-input`) and `parec -d <sink>.monitor` each.
 
-How it runs:
-
-1. A thread keeps `ForegroundApp` at 1 and skips the film states.
-2. After the delay, it asks the main thread to play the station.
-3. The main thread does that inside its `PeekMessageA` (import slot 0x61d540), with `cDMAudio::PlayFrontEndTrack` 0x57cc80 on DMAudio 0x95cdbe.
-
-Rules for running it:
-
-- Wait for the previous run to end: `until ! pgrep -f "Xvfb :96"`.
-- Pass `MUSICTRACK_INI=` in the environment, not as a run.sh argument.
-
-## Verified (2026-12-14, Wine + PipeWire)
-
-The test sinks:
-
-- null sinks `GTA_Test_Speakers` and `GTA_Test_Game`;
-- `pw-loopback` making the sink `GTA_Music`, looped to `GTA_Test_Speakers`.
-
-The game ran with `PULSE_SINK=GTA_Test_Game`.
+## Verified (2026-12-14, Wine + PipeWire, game on a null sink)
 
 | Check | Result |
 |---|---|
-| Streams | Two (game driver and music driver); the music one is on `GTA_Music` |
-| Station 5 RMS | `GTA_Music.monitor` 4750, `GTA_Test_Speakers.monitor` 4737, `GTA_Test_Game.monitor` 0 |
-| Control, `Radio=0`, station on the game driver | `GTA_Test_Game` 3804, `GTA_Music` 0 |
-| Monitor source | `GTA_Music.monitor` exists and is RUNNING, so OBS can capture it |
+| Streams | `gta3asi.exe` and `GTAMusic.exe`, each its own `application.name` |
+| Station 2, option on | helper RMS 4564, game 0 |
+| Control, option off | game 4358, helper 0 (same level) |
+| Menu | rows render, labels toggle, settings file written; a real click + Return toggles too |
+| Exit | helper gone when the game ends |
+| OBS (this machine) | user plugin `linux-pipewire-audio` ("Application Audio Capture (PipeWire)") matches `application.name` |
 
-The test sinks were removed afterwards with:
+## VC / SA
 
-```
-kill <pw-loopback pid>; pactl unload-module <null-sink module ids>
-```
-
-## User setup (Linux/Proton)
-
-1. Create a `GTA_Music` sink that plays on to the speakers (until logout; put it in a PipeWire conf to keep it):
-
-   ```bash
-   pw-loopback -n GTA_Music --capture-props='media.class=Audio/Sink node.name=GTA_Music node.description=GTA_Music' &
-   ```
-
-   With no `--playback-props`, it plays to the default output.
-2. Start the game, then in OBS add an "Audio Output Capture" of `GTA_Music` on a track of its own.
-
-On Windows, use a virtual cable (e.g. VB-Cable) and `Device=CABLE Input`. Listening to it needs "Listen to this device" or a loopback to the speakers.
-
-**OBS caveat:** the monitor of the default output also holds the looped-back music. For a game-without-music track, capture the game application, or give the game a sink of its own.
-
-## Hand-test
-
-- Radio volume slider, pause menu, alt-tab (release/reacquire), retune while driving, and the MP3 player.
-- Mission passed jingle, credits, and a cutscene with `Cutscenes=0` and `=1`.
-- An INI device name that matches nothing: the music stays on the game's output.
-
-## VC / SA (next)
-
-- **VC:** Miles as well, with the same imports and the same stream-per-music design. It needs its own station list in `IsMusic` (WAV/ADF stations, mp3 folder) and a test switch with VC addresses.
-- **SA:** no Miles. Its own DirectSound layer (`CAEAudioHardware`) mixes radio through `CAEStreamingChannel` on the game's DirectSound device. The likely approach: give the streaming channel a second `IDirectSound8` created on the named device. That is a separate hook set.
+- **VC:** paused WIP in 72b5597 (stations open as `AUDIO\<station>.mp3`). Needs this redesign ported: same Miles calls,
+  VC menu/text addresses, its own station list.
+- **SA:** no Miles; its own DirectSound layer (`CAEAudioHardware`). The fake device approach could serve its streaming
+  channel. Separate hook set.

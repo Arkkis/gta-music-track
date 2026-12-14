@@ -1,20 +1,22 @@
-// musictrack.asi -- the game's music on an audio output of its own, so a recorder (OBS) can take it as a separate track.
+// musictrack.asi -- the game's music as a program of its own, so a recorder (OBS) can take it as a separate track.
 //
-// GTA III and Vice City play every sound through Miles (mss32.dll): one digital driver, on which the game opens its samples and its
-// streams. The music is always a stream (radio, MP3 player, jingles, credits). This plugin opens a second Miles driver on the output
-// device the INI names and opens the music streams on it instead. Everything the game does to a stream afterwards (volume, pan,
-// pause, seek on a radio retune, close) goes to the stream handle, which knows its own driver, so it behaves exactly as before; only
-// the device it comes out of changes.
+// GTA III plays every sound through Miles (mss32.dll): one digital driver, on which the game opens its samples and its streams. The
+// music is always a stream (radio, MP3 player, jingles, credits). This plugin opens a second Miles driver whose "sound card" is
+// fakeds.cpp's: what Miles mixes into it goes to a shared memory ring, and GTAMusic.exe (beside the plugin, started by it) plays it
+// on the default output. The plugin opens the music streams on that driver instead of the game's. Everything the game does to a
+// stream afterwards (volume, pan, pause, seek on a radio retune, close) goes to the stream handle, which knows its own driver, so it
+// behaves exactly as before; only the program it comes out of changes.
 //
-// No game code is patched: the plugin takes the exe's import slots of a few Miles functions (found by name in the import table, so
-// any exe version that imports them works) and chains to whatever was in the slot (Miles, or another mod's hook).
+// Miles is hooked in the exe's import slots (found by name; the slot's value, Miles or another mod's hook, is chained to). The two
+// options are rows of the game's own Audio Setup menu page (III 1.0 only; see menu.cpp); they are kept in
+// <Documents>\GTA3 User Files\musictrack.set.
 #include <windows.h>
 #include <mmsystem.h>
+#include <shlobj.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
 #include <stdlib.h>
-#include <shlwapi.h>
 
 typedef void *HDIG;
 typedef void *HSTREAM;
@@ -26,10 +28,22 @@ typedef int (WINAPI *WaveOutOpenFn)(HDIG *dig, void *waveOut, int device, void *
 typedef int (WINAPI *SetPreferenceFn)(unsigned number, int value);
 typedef char *(WINAPI *LastErrorFn)(void);
 
-enum { DIG_USE_WAVEOUT = 15 };	// Miles preference: drivers on waveOut instead of DirectSound
+enum {
+	DIG_USE_WAVEOUT = 15,	// Miles preference: drivers on waveOut instead of DirectSound
+	DIG_DS_CREATION_HANDLER = 38,	// Miles preference: the function Miles calls instead of DirectSoundCreate
+};
+
+// fakeds.cpp
+bool FakeDsInit(void);
+void *MusicDevice(void);
+bool HelperAlive(void);
+HRESULT WINAPI DsCreate(GUID *device, struct IDirectSound **out, IUnknown *outer);
+// menu.cpp
+void MenuInit(void);
+void MenuTest(int step);
 
 static FILE *logFile;
-static char iniPath[MAX_PATH];
+static char setPath[MAX_PATH], pluginDir[MAX_PATH];
 
 static OpenDigitalDriverFn RealOpenDigitalDriver;
 static CloseDigitalDriverFn RealCloseDigitalDriver;
@@ -40,12 +54,12 @@ static SetPreferenceFn MilesSetPreference;
 static LastErrorFn MilesLastError;
 
 static HDIG gameDig, musicDig;
-static struct {
-	char device[64];	// a part of the output's name, "" = the system default output
-	int radio, mp3Player, jingles, interiors, cutscenes;
-} cfg;
 
-static void
+// the two menu options
+int optSeparate = 1;	// the music on its own track
+int optCutscenes = 0;	// a cutscene's soundtrack too (its dialogue is in the same file, so it goes with it)
+
+void
 Log(const char *fmt, ...)
 {
 	if(!logFile) return;
@@ -59,98 +73,80 @@ Log(const char *fmt, ...)
 }
 
 static void
-ReadConfig(void)
+ReadSettings(void)
 {
-	GetPrivateProfileStringA("Output", "Device", "GTA_Music", cfg.device, sizeof(cfg.device), iniPath);
-	cfg.radio = GetPrivateProfileIntA("Music", "Radio", 1, iniPath);
-	cfg.mp3Player = GetPrivateProfileIntA("Music", "MP3Player", 1, iniPath);
-	cfg.jingles = GetPrivateProfileIntA("Music", "Jingles", 1, iniPath);
-	cfg.interiors = GetPrivateProfileIntA("Music", "Interiors", 1, iniPath);
-	// a cutscene's file holds its dialogue and its music in one track: on the music output, the dialogue goes with it
-	cfg.cutscenes = GetPrivateProfileIntA("Music", "Cutscenes", 0, iniPath);
+	FILE *f = fopen(setPath, "r");
+	if(!f) return;
+	char line[64];
+	while(fgets(line, sizeof(line), f)) {
+		if(!strncmp(line, "separate=", 9)) optSeparate = atoi(line + 9) != 0;
+		if(!strncmp(line, "cutscenes=", 10)) optCutscenes = atoi(line + 10) != 0;
+	}
+	fclose(f);
 }
 
-// Which of the game's streamed files is music, from its path alone (one rule for both games; the names are the files of their stream
-// tables, which the games open as AUDIO\<name>):
-// - the radio stations: III's AUDIO\<station>.WAV, Vice City's AUDIO\<station>.ADF;
-// - the MP3 player: any file not in an AUDIO folder (III's mp3\, Vice City's mp3\ and the targets of the shortcuts in it);
-// - the jingles: the mission passed tune MISCOM (III .WAV, Vice City .MP3), III's credits END.MP3, Vice City's end of game tune FINALE.MP3;
-// - Vice City's interiors whose ambience is their music: the Malibu club, the strip club, the mall, the hotel;
-// - every other AUDIO\*.MP3 is a cutscene's soundtrack, but for Vice City's street ambiences, police and taxi radio and bridge
-//   announcements.
+void
+SaveSettings(void)
+{
+	FILE *f = fopen(setPath, "w");
+	if(!f) { Log("could not write %s", setPath); return; }
+	fprintf(f, "separate=%d\ncutscenes=%d\n", optSeparate, optCutscenes);
+	fclose(f);
+	Log("settings: music on its own track %d, cutscenes %d", optSeparate, optCutscenes);
+}
+
+// Which of the game's streamed files is music, from its path alone (the names are the files of the stream table, which the game
+// opens as AUDIO\<name>):
+// - the radio stations, AUDIO\<station>.WAV;
+// - the MP3 player: any file not in an AUDIO folder (mp3\);
+// - the jingles: the mission passed tune MISCOM.WAV, the credits' END.MP3;
+// - every other AUDIO\*.MP3 is a cutscene's soundtrack: with the cutscenes option.
 // The rest (the police scanner, the mission dialogue, the WAV effects) stays on the game's output.
 static bool
 IsMusic(const char *path)
 {
-	static const char *const stations[] = { "HEAD.WAV", "CLASS.WAV", "KJAH.WAV", "RISE.WAV", "LIPS.WAV", "GAME.WAV", "MSX.WAV",
-		"FLASH.WAV", "CHAT.WAV",	// III
-		"WILD.ADF", "FLASH.ADF", "KCHAT.ADF", "FEVER.ADF", "VROCK.ADF", "VCPR.ADF", "ESPANT.ADF", "EMOTION.ADF", "WAVE.ADF" };	// VC
-	static const char *const jingles[] = { "MISCOM.WAV", "END.MP3", "MISCOM.MP3", "FINALE.MP3" };
-	static const char *const interiors[] = { "MALIBU.MP3", "STRIP.MP3", "MALLAMB.MP3", "HOTEL.MP3" };
-	static const char *const ambience[] = { "CITY.MP3", "WATER.MP3", "BEACHAMB.MP3", "HCITY.MP3", "HWATER.MP3", "HBEACH.MP3",
-		"DIRTRING.MP3", "LAW4RIOT.MP3", "AMBSIL.MP3", "POLICE.MP3", "TAXI.MP3", "BCLOSED.MP3", "BOPEN.MP3" };
+	static const char *const music[] = { "HEAD.WAV", "CLASS.WAV", "KJAH.WAV", "RISE.WAV", "LIPS.WAV", "GAME.WAV", "MSX.WAV",
+		"FLASH.WAV", "CHAT.WAV", "MISCOM.WAV", "END.MP3" };
 	const char *name = path;
 	for(const char *c = path; *c; c++) if(*c == '\\' || *c == '/') name = c + 1;
-	// the folder the file is in
 	const char *dir = name > path ? name - 1 : name, *d = dir;
 	while(d > path && d[-1] != '\\' && d[-1] != '/') d--;
-	if(!(dir - d == 5 && !_strnicmp(d, "AUDIO", 5))) return cfg.mp3Player;
-	for(const char *s : stations) if(!_stricmp(name, s)) return cfg.radio;
-	for(const char *s : jingles) if(!_stricmp(name, s)) return cfg.jingles;
-	for(const char *s : interiors) if(!_stricmp(name, s)) return cfg.interiors;
-	for(const char *s : ambience) if(!_stricmp(name, s)) return false;
+	if(!(dir - d == 5 && !_strnicmp(d, "AUDIO", 5))) return true;
+	for(const char *s : music) if(!_stricmp(name, s)) return true;
 	size_t n = strlen(name);
-	return n > 4 && !_stricmp(name + n - 4, ".MP3") && cfg.cutscenes;
+	return n > 4 && !_stricmp(name + n - 4, ".MP3") && optCutscenes;
 }
 
-// The output whose name holds cfg.device. Under Wine every PulseAudio/PipeWire sink is an output named by its description.
-// Miles opens a driver on DirectSound, unless the DIG_USE_WAVEOUT preference is set; which of the two it is, is one setting for the
-// whole of Miles, read while it plays, so the music driver must be of the game's kind. Miles' AIL_waveOutOpen takes the device as
-// a waveOut device number on waveOut and as a pointer to the DirectSound device's GUID on DirectSound (null: the default output).
-static GUID dsDevice;
-static int found;
-
-static BOOL CALLBACK
-DsDevice(GUID *guid, const char *desc, const char *, void *)
+// GTAMusic.exe, in a job that ends it with the game
+static void
+StartHelper(void)
 {
-	bool match = guid && !found && StrStrIA(desc, cfg.device);
-	Log("output: %s%s", desc, match ? "  <- music" : "");
-	if(match) { dsDevice = *guid; found = 1; }
-	return TRUE;
-}
-
-// the device argument for AIL_waveOutOpen, -2 if no output's name holds cfg.device
-static INT_PTR
-FindDevice(bool waveOut)
-{
-	found = 0;
-	if(waveOut) {
-		if(!cfg.device[0]) return (INT_PTR)WAVE_MAPPER;
-		for(UINT i = 0, n = waveOutGetNumDevs(); i < n; i++) {
-			WAVEOUTCAPSA caps;
-			if(waveOutGetDevCapsA(i, &caps, sizeof(caps)) != MMSYSERR_NOERROR) continue;
-			bool match = !found && StrStrIA(caps.szPname, cfg.device);
-			Log("output %u: %s%s", i, caps.szPname, match ? "  <- music" : "");
-			if(match) { found = 1; return (INT_PTR)i; }
-		}
-		return -2;
+	char exe[MAX_PATH], cmd[MAX_PATH + 32];
+	snprintf(exe, sizeof(exe), "%s\\GTAMusic.exe", pluginDir);
+	snprintf(cmd, sizeof(cmd), "\"%s\" %lu", exe, GetCurrentProcessId());
+	HANDLE job = CreateJobObjectA(nullptr, nullptr);	// kept open: it closes with the game, and the helper with it
+	if(job) {
+		JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {};
+		limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+		SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof(limit));
 	}
-	if(!cfg.device[0]) return 0;
-	HMODULE ds = LoadLibraryA("dsound.dll");
-	typedef HRESULT (WINAPI *EnumerateFn)(BOOL (CALLBACK *)(GUID *, const char *, const char *, void *), void *);
-	EnumerateFn enumerate = ds ? (EnumerateFn)GetProcAddress(ds, "DirectSoundEnumerateA") : nullptr;
-	if(enumerate) enumerate(DsDevice, nullptr);
-	return found ? (INT_PTR)&dsDevice : -2;
+	STARTUPINFOA si = { sizeof(si) };
+	PROCESS_INFORMATION pi;
+	if(!CreateProcessA(exe, cmd, nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, pluginDir, &si, &pi)) {
+		Log("could not start %s (%lu): the music stays in the game", exe, GetLastError());
+		return;
+	}
+	if(job && !AssignProcessToJobObject(job, pi.hProcess)) Log("the helper is not in a job (%lu): it ends on its own with the game", GetLastError());
+	ResumeThread(pi.hThread);
+	CloseHandle(pi.hThread);
+	CloseHandle(pi.hProcess);
+	Log("helper started: %s", cmd);
 }
 
 static void
 OpenMusicDriver(unsigned rate, int bits, int chans)
 {
-	if(!MilesWaveOutOpen || !MilesSetPreference) { Log("this mss32.dll has no AIL_waveOutOpen: music stays on the game's output"); return; }
-	int waveOut = MilesSetPreference(DIG_USE_WAVEOUT, 0);	// read it: set, then put back as it was
-	MilesSetPreference(DIG_USE_WAVEOUT, waveOut);
-	INT_PTR device = FindDevice(waveOut != 0);
-	if(device == -2) { Log("no output named like \"%s\": music stays on the game's output", cfg.device); return; }
+	if(!MilesWaveOutOpen) { Log("this mss32.dll has no AIL_waveOutOpen: the music stays in the game"); return; }
 	PCMWAVEFORMAT fmt = {};
 	fmt.wf.wFormatTag = WAVE_FORMAT_PCM;
 	fmt.wf.nChannels = (WORD)chans;
@@ -158,23 +154,35 @@ OpenMusicDriver(unsigned rate, int bits, int chans)
 	fmt.wf.nBlockAlign = (WORD)(chans * bits / 8);
 	fmt.wf.nAvgBytesPerSec = rate * fmt.wf.nBlockAlign;
 	fmt.wBitsPerSample = (WORD)bits;
-	int err = MilesWaveOutOpen(&musicDig, nullptr, (int)device, &fmt);
+	int err = MilesWaveOutOpen(&musicDig, nullptr, (int)(INT_PTR)MusicDevice(), &fmt);
 	if(err || !musicDig) {
-		Log("could not open the music output (%d: %s): music stays on the game's output", err, MilesLastError ? MilesLastError() : "");
+		Log("could not open the music driver (%d: %s): the music stays in the game", err, MilesLastError ? MilesLastError() : "");
 		musicDig = nullptr;
 		return;
 	}
-	Log("music output open (%s): %u Hz, %d bit, %d channels", waveOut ? "waveOut" : "DirectSound", rate, bits, chans);
+	Log("music driver open: %u Hz, %d bit, %d channels", rate, bits, chans);
+	StartHelper();
 }
 
 static HDIG WINAPI
 HookOpenDigitalDriver(unsigned rate, int bits, int chans, unsigned flags)
 {
+	// the music driver needs Miles on DirectSound (one setting for all of Miles), and its DirectSound is ours
+	bool ds = false;
+	if(!gameDig && MilesSetPreference) {
+		int waveOut = MilesSetPreference(DIG_USE_WAVEOUT, 0);	// read it: set, then put back as it was
+		MilesSetPreference(DIG_USE_WAVEOUT, waveOut);
+		if(waveOut) Log("Miles is on waveOut: the music stays in the game");
+		else {
+			MilesSetPreference(DIG_DS_CREATION_HANDLER, (int)(INT_PTR)DsCreate);
+			ds = true;
+		}
+	}
 	HDIG dig = RealOpenDigitalDriver(rate, bits, chans, flags);
-	Log("game output open: %p (%u Hz, %d bit, %d channels)", dig, rate, bits, chans);
+	Log("game driver open: %p (%u Hz, %d bit, %d channels)", dig, rate, bits, chans);
 	if(dig && !gameDig) {
 		gameDig = dig;
-		OpenMusicDriver(rate, bits, chans);
+		if(ds) OpenMusicDriver(rate, bits, chans);
 	}
 	return dig;
 }
@@ -189,33 +197,36 @@ HookCloseDigitalDriver(HDIG dig)
 	RealCloseDigitalDriver(dig);
 }
 
-// the game lets its output go when its window loses focus and takes it back after: the music output does the same
+// the game lets its driver go when its window loses focus and takes it back after: the music driver does the same
 static int WINAPI
 HookHandleRelease(HDIG dig)
 {
-	if(dig == gameDig && musicDig) Log("game output released (window lost focus): music output too, %d", RealHandleRelease(musicDig));
+	if(dig == gameDig && musicDig) Log("game driver released (window lost focus): music driver too, %d", RealHandleRelease(musicDig));
 	return RealHandleRelease(dig);
 }
 
 static int WINAPI
 HookHandleReacquire(HDIG dig)
 {
-	if(dig == gameDig && musicDig) Log("game output taken back: music output too, %d", RealHandleReacquire(musicDig));
+	if(dig == gameDig && musicDig) Log("game driver taken back: music driver too, %d", RealHandleReacquire(musicDig));
 	return RealHandleReacquire(dig);
 }
 
 static HSTREAM WINAPI
 HookOpenStream(HDIG dig, const char *name, int mem)
 {
-	if(dig == gameDig && musicDig && name && IsMusic(name)) {
-		HSTREAM s = RealOpenStream(musicDig, name, mem);
-		if(s) { Log("music: %s", name); return s; }
-		Log("music: %s did not open on the music output, on the game's", name);
+	if(dig == gameDig && musicDig && optSeparate && name && IsMusic(name)) {
+		if(!HelperAlive()) Log("music: %s in the game (the helper is not running)", name);
+		else {
+			HSTREAM s = RealOpenStream(musicDig, name, mem);
+			if(s) { Log("music: %s", name); return s; }
+			Log("music: %s did not open on the music driver, in the game", name);
+		}
 	}
 	return RealOpenStream(dig, name, mem);
 }
 
-// The exe's import slot of mss32.dll's `name`, null if it does not import it.
+// The exe's import slot of `dll`'s `name`, null if it does not import it.
 static ULONG_PTR *
 ImportSlot(const char *dll, const char *name)
 {
@@ -233,32 +244,28 @@ ImportSlot(const char *dll, const char *name)
 	return nullptr;
 }
 
-// Test only (MUSICTRACK_TEST_TRACK=<stream number>, the 1.0 exe of III or Vice City): a run on Xvfb with no input. The game is kept
-// "in the foreground" (it stops while its window has no focus), its logo and intro films end as on a key press, and after
-// MUSICTRACK_TEST_DELAY seconds (default 20) it plays that stream of its table as the audio menu's preview does (0-8: a station;
-// Vice City 101: the mission passed tune), so there is music to route. The game's code is called from its own thread, in its
-// PeekMessageA call, not from this one, which would race the game's audio code.
+// Test only (the 1.0 exe): a run on Xvfb with no input. The game is kept "in the foreground" (it stops while its window has no
+// focus) and its logo and intro films end as on a key press. MUSICTRACK_TEST_TRACK=<stream>: after MUSICTRACK_TEST_DELAY seconds
+// (default 20) it plays that stream of its table as the audio menu's preview does (0-8: a station), so there is music to route.
+// MUSICTRACK_TEST_MENU=1: at the same time the Audio Setup page opens on the first of the plugin's rows, and every 5 s after that
+// a step of menu.cpp's MenuTest runs. The game's code is called from its own thread, in its PeekMessageA call.
 static const struct TestGame {
 	DWORD entry;	// the exe's entry point (RVA): which exe this is
 	uintptr_t foreground, state;	// ForegroundApp, gGameState
 	uintptr_t playFrontEndTrack, dmAudio;	// cDMAudio::PlayFrontEndTrack(track, frontend), DMAudio
-} testGames[] = {
-	{ 0x1c1e70, 0x60f000, 0x8f5838, 0x57cc80, 0x95cdbe },	// III 1.0
-	{ 0x267bf0, 0x6d59fc, 0x9b5f08, 0x5f9910, 0xa10b8a },	// Vice City 1.0
-};
-static const TestGame *testGame;
-static volatile LONG testPlay = -1;
+} testGame = { 0x1c1e70, 0x60f000, 0x8f5838, 0x57cc80, 0x95cdbe };	// III 1.0
+static volatile LONG testPlay = -1, testMenu = -1;
 static BOOL (WINAPI *RealPeekMessage)(LPMSG, HWND, UINT, UINT, UINT);
 static BOOL WINAPI
 TestPeekMessage(LPMSG msg, HWND wnd, UINT first, UINT last, UINT remove)
 {
-	LONG track = InterlockedExchange(&testPlay, -1);
+	LONG track = InterlockedExchange(&testPlay, -1), menu = InterlockedExchange(&testMenu, -1);
 	if(track >= 0) {
 		Log("test: playing stream %d", (int)track);
-		// thiscall; the track is a byte in III and a word in Vice City: pushed as a dword either way
 		typedef void (__fastcall *PlayFrontEndTrackFn)(void *self, void *, unsigned track, int frontend);
-		((PlayFrontEndTrackFn)testGame->playFrontEndTrack)((void*)testGame->dmAudio, nullptr, (unsigned)track, 1);
+		((PlayFrontEndTrackFn)testGame.playFrontEndTrack)((void*)testGame.dmAudio, nullptr, (unsigned)track, 1);
 	}
+	if(menu >= 0) MenuTest(menu);
 	return RealPeekMessage(msg, wnd, first, last, remove);
 }
 
@@ -266,18 +273,19 @@ static DWORD WINAPI
 TestThread(LPVOID)
 {
 	char v[16];
-	int track, delay = 20;
+	int track = -1, delay = 20, menu = 0;
 	if(GetEnvironmentVariableA("MUSICTRACK_TEST_DELAY", v, sizeof(v))) delay = atoi(v);
-	GetEnvironmentVariableA("MUSICTRACK_TEST_TRACK", v, sizeof(v));
-	track = atoi(v);
-	volatile int *foreground = (int*)testGame->foreground, *state = (int*)testGame->state;
-	for(DWORD start = GetTickCount(), played = 0;; Sleep(20)) {
+	if(GetEnvironmentVariableA("MUSICTRACK_TEST_TRACK", v, sizeof(v))) track = atoi(v);
+	if(GetEnvironmentVariableA("MUSICTRACK_TEST_MENU", v, sizeof(v))) menu = atoi(v);
+	volatile int *foreground = (int*)testGame.foreground, *state = (int*)testGame.state;
+	for(DWORD start = GetTickCount(), step = 0;; Sleep(20)) {
 		*foreground = 1;
 		int s = *state;
 		if(s == 2 || s == 4) InterlockedCompareExchange((volatile LONG*)state, s + 1, s);	// the two film states
-		if(!played && GetTickCount() - start >= (DWORD)delay * 1000) {
-			played = 1;
-			InterlockedExchange(&testPlay, track);
+		if(GetTickCount() - start >= (DWORD)delay * 1000 + step * 5000) {
+			if(step == 0 && track >= 0) InterlockedExchange(&testPlay, track);
+			if(menu && step < 8) InterlockedExchange(&testMenu, step);
+			step++;
 		}
 	}
 }
@@ -286,21 +294,27 @@ BOOL WINAPI
 DllMain(HINSTANCE self, DWORD reason, LPVOID)
 {
 	if(reason != DLL_PROCESS_ATTACH) return TRUE;
+	GetModuleFileNameA(self, pluginDir, sizeof(pluginDir));
+	char *slash = strrchr(pluginDir, '\\');
+	if(slash) *slash = 0;
 	char path[MAX_PATH];
-	GetModuleFileNameA(self, path, sizeof(path));
-	snprintf(iniPath, sizeof(iniPath), "%s", path);
-	char *dot = strrchr(iniPath, '.');
-	if(dot) strcpy(dot, ".ini");
 	GetModuleFileNameA(nullptr, path, sizeof(path));	// the log beside the exe
-	char *slash = strrchr(path, '\\');
+	slash = strrchr(path, '\\');
 	strcpy(slash ? slash + 1 : path, "musictrack.log");
 	logFile = fopen(path, "w");
-	ReadConfig();
-	Log("loaded: device \"%s\", radio %d, mp3 player %d, jingles %d, interiors %d, cutscenes %d", cfg.device, cfg.radio, cfg.mp3Player,
-		cfg.jingles, cfg.interiors, cfg.cutscenes);
+	// the settings in the game's own user files folder
+	if(SHGetFolderPathA(nullptr, CSIDL_PERSONAL, nullptr, 0, path) == S_OK) {
+		strncat(path, "\\GTA3 User Files", sizeof(path) - strlen(path) - 1);
+		CreateDirectoryA(path, nullptr);
+		snprintf(setPath, sizeof(setPath), "%s\\musictrack.set", path);
+	}
+	else snprintf(setPath, sizeof(setPath), "%s\\musictrack.set", pluginDir);
+	ReadSettings();
+	Log("loaded: music on its own track %d, cutscenes %d (%s)", optSeparate, optCutscenes, setPath);
 
 	HMODULE mss = GetModuleHandleA("mss32.dll");
 	if(!mss) { Log("the game has no mss32.dll loaded: nothing to do"); return TRUE; }
+	if(!FakeDsInit()) { Log("no shared memory for the helper: nothing to do"); return TRUE; }
 	MilesWaveOutOpen = (WaveOutOpenFn)GetProcAddress(mss, "_AIL_waveOutOpen@16");
 	MilesSetPreference = (SetPreferenceFn)GetProcAddress(mss, "_AIL_set_preference@8");
 	MilesLastError = (LastErrorFn)GetProcAddress(mss, "_AIL_last_error@0");
@@ -326,10 +340,11 @@ DllMain(HINSTANCE self, DWORD reason, LPVOID)
 
 	BYTE *base = (BYTE*)GetModuleHandleA(nullptr);
 	IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
+	if(nt->OptionalHeader.AddressOfEntryPoint != testGame.entry) { Log("not the 1.0 exe: no menu rows (the settings file still counts)"); return TRUE; }
+	MenuInit();
 	char v[16];
-	for(const TestGame &t : testGames) if(t.entry == nt->OptionalHeader.AddressOfEntryPoint) testGame = &t;
 	ULONG_PTR *peek = ImportSlot("user32.dll", "PeekMessageA");
-	if(GetEnvironmentVariableA("MUSICTRACK_TEST_TRACK", v, sizeof(v)) && testGame && peek) {
+	if((GetEnvironmentVariableA("MUSICTRACK_TEST_TRACK", v, sizeof(v)) || GetEnvironmentVariableA("MUSICTRACK_TEST_MENU", v, sizeof(v))) && peek) {
 		DWORD prot;
 		RealPeekMessage = (BOOL (WINAPI*)(LPMSG, HWND, UINT, UINT, UINT))*peek;
 		VirtualProtect(peek, sizeof(*peek), PAGE_READWRITE, &prot);
