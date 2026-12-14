@@ -91,10 +91,16 @@ driver crashed mss32. Both drivers must be DirectSound, hence the creation handl
   always has music to measure (the owner's own value varies: 25 in ~/Documents, 49 in the Faugus prefix on 2026-12-14).
 - `MUSICTRACK_TEST_MENU=1`: opens Audio Setup on the first new row; `=2` also picks the rows every 5 s (4 picks).
 - `MUSICTRACK_TEST_RELEASE=<n>` (with TEST_TRACK): n alt-tabs, i.e. the game's driver released 10 s after the delay and taken
-  back 5 s later, through the plugin's hooks.
+  back 5 s later, through the game's own cSampleManager::Release/ReacquireDigitalHandle (they close and reopen its 3D provider).
 - Alt-tab gotcha: `AIL_digital_handle_reacquire` reopens DirectSound WITHOUT the creation handler, so a released music driver came
   back on the real sound card inside the game process (music in the game's track, the owner heard other sounds stop and music on
   one side, 2026-12-14). The music driver is never released: `FakeDsHold` stops the fake play cursor instead.
+- 3D provider gotcha (owner heard only music and police radio, 2026-12-14): Miles' DS3D providers use the DirectSound of the
+  FIRST driver in its open-driver list (the last opened). With the music driver there, `AIL_open_3D_provider` fails ("Failed to
+  create DS3D listener object") and every 3D sample (most SFX) is silent; streams still play. `GameDriverFirst` relinks the list
+  (head found through `AIL_get_DirectSound_info`, next at +0xCC). The log says "the game's 3D provider ... open" or "did not open".
+- `MUSICTRACK_TEST_SFX=1` (with TEST_TRACK): plays a 440 Hz tone on the game's first 3D sample, measured in the game's stream.
+  `MUSICTRACK_TEST_NOMUSIC=1`: no music driver, the control.
 - `MUSICTRACK_DEBUG=1`: levels sent to the helper in `musictrack.log`, and `scripts\GTAMusic.log` from the helper.
 - run.sh environment (not arguments): `MUSICTRACK_SET='separate=0\n'` writes the test Documents' settings file.
 - Wait for the previous run: `while pgrep -f "^Xvfb :96"; do sleep 2; done` (without `^` it matches the waiting shell itself). Screenshots: `import -window root -display :96 x.png`.

@@ -17,6 +17,7 @@
 #include <stdarg.h>
 #include <string.h>
 #include <stdlib.h>
+#include <math.h>
 
 typedef void *HDIG;
 typedef void *HSTREAM;
@@ -53,9 +54,11 @@ static const struct Game {
 	// test only (the test switches below)
 	uintptr_t foreground, state;	// ForegroundApp, gGameState
 	uintptr_t playFrontEndTrack, dmAudio;	// cDMAudio::PlayFrontEndTrack(track, frontend), DMAudio
+	uintptr_t release, reacquire;	// cSampleManager::ReleaseDigitalHandle, ReacquireDigitalHandle: the game's alt-tab
 } games[] = {
-	{ 0x1c1e70, "GTA III 1.0", "GTA3 User Files", MenuInitIII, MenuTestIII, 0x60f000, 0x8f5838, 0x57cc80, 0x95cdbe },
-	{ 0x267bf0, "Vice City 1.0", "GTA Vice City User Files", MenuInitVC, MenuTestVC, 0x6d59fc, 0x9b5f08, 0x5f9910, 0xa10b8a },
+	{ 0x1c1e70, "GTA III 1.0", "GTA3 User Files", MenuInitIII, MenuTestIII, 0x60f000, 0x8f5838, 0x57cc80, 0x95cdbe, 0x5664b0, 0x5664f0 },
+	{ 0x267bf0, "Vice City 1.0", "GTA Vice City User Files", MenuInitVC, MenuTestVC, 0x6d59fc, 0x9b5f08, 0x5f9910, 0xa10b8a, 0x5d8040,
+		0x5d7ff0 },
 };
 static const Game *game;
 
@@ -71,6 +74,31 @@ static SetPreferenceFn MilesSetPreference;
 static LastErrorFn MilesLastError;
 
 static HDIG gameDig, musicDig;
+void Log(const char *fmt, ...);
+
+// The game's sound effects are 3D samples, on the 3D provider it opens: logged, as a broken provider silences them
+typedef int (WINAPI *Open3DFn)(void *lib);
+static Open3DFn RealOpen3D;
+static void *provider3D;
+static int WINAPI
+HookOpen3D(void *lib)
+{
+	int r = RealOpen3D(lib);
+	if(r) Log("the game's 3D provider %p did not open (%d: %s): no sound effects", lib, r, MilesLastError ? MilesLastError() : "");
+	else { Log("the game's 3D provider %p open", lib); provider3D = lib; }
+	return r;
+}
+// MUSICTRACK_TEST_SFX: the game's first 3D sample, which the test plays (the game takes all the provider has)
+typedef void *(WINAPI *Alloc3DFn)(void *lib);
+static Alloc3DFn RealAlloc3D;
+static void *testSample;
+static void *WINAPI
+HookAlloc3D(void *lib)
+{
+	void *s = RealAlloc3D(lib);
+	if(!testSample) testSample = s;
+	return s;
+}
 
 // the two menu options
 int optSeparate = 1;	// the music on its own track
@@ -169,9 +197,38 @@ StartHelper(void)
 	Log("helper started: %s", cmd);
 }
 
+// Miles keeps its open drivers in a list, the last opened first, and its DirectSound 3D providers (the game's sound effects are
+// 3D samples) take the DirectSound of the list's first driver: with the music's there, which has no 3D listener, the provider fails
+// ("Failed to create DS3D listener object") and the effects go silent. So the game's driver is put back first. The list's head is
+// found in AIL_get_DirectSound_info, which with no driver reads it: a call of `mov eax, [esp+4]; test eax, eax; jnz; mov ecx, [head]`.
+static void
+GameDriverFirst(void)
+{
+	BYTE *f = (BYTE *)GetProcAddress(GetModuleHandleA("mss32.dll"), "_AIL_get_DirectSound_info@12");
+	static const BYTE start[6] = { 0x8B, 0x44, 0x24, 0x04, 0x85, 0xC0 };
+	HDIG *head = nullptr;
+	for(int i = 0; f && i < 0xC0 && !head; i++) {
+		if(f[i] != 0xE8) continue;
+		BYTE *g = f + i + 5 + *(int *)(f + i + 1);
+		if(!IsBadReadPtr(g, 12) && !memcmp(g, start, 6) && g[6] == 0x75 && g[8] == 0x8B && g[9] == 0x0D) head = *(HDIG **)(g + 10);
+	}
+	const int next = 0xCC;	// a driver's next in the list
+	if(!head || IsBadWritePtr(head, 4) || *head != musicDig || *(HDIG *)((BYTE *)musicDig + next) != gameDig) {
+		Log("could not put the game's driver first for Miles (another mss32.dll?): its sound effects may be silent");
+		return;
+	}
+	HDIG rest = *(HDIG *)((BYTE *)gameDig + next);
+	*(HDIG *)((BYTE *)musicDig + next) = rest;
+	*(HDIG *)((BYTE *)gameDig + next) = musicDig;
+	*head = gameDig;
+	Log("the game's driver is Miles' first again (its 3D sound effects)");
+}
+
 static void
 OpenMusicDriver(unsigned rate, int bits, int chans)
 {
+	char v[4];
+	if(GetEnvironmentVariableA("MUSICTRACK_TEST_NOMUSIC", v, sizeof(v))) { Log("test: no music driver"); return; }
 	if(!MilesWaveOutOpen) { Log("this mss32.dll has no AIL_waveOutOpen: the music stays in the game"); return; }
 	PCMWAVEFORMAT fmt = {};
 	fmt.wf.wFormatTag = WAVE_FORMAT_PCM;
@@ -187,6 +244,7 @@ OpenMusicDriver(unsigned rate, int bits, int chans)
 		return;
 	}
 	Log("music driver open: %u Hz, %d bit, %d channels", rate, bits, chans);
+	GameDriverFirst();
 	StartHelper();
 }
 
@@ -278,9 +336,29 @@ ImportSlot(const char *dll, const char *name)
 // route.
 // MUSICTRACK_TEST_MENU=1: at the same time the Audio Setup page opens on the first of the plugin's rows, and every 5 s after that
 // a step of menu.cpp's MenuTest runs. The game's code is called from its own thread, in its PeekMessageA call.
-static volatile LONG testPlay = -1, testMenu = -1, testRelease = -1;
-static int WINAPI HookHandleRelease(HDIG dig);
-static int WINAPI HookHandleReacquire(HDIG dig);
+static volatile LONG testPlay = -1, testMenu = -1, testRelease = -1, testSfx = -1;
+
+// MUSICTRACK_TEST_SFX=1: with the stream, a 3D sample (a 440 Hz tone, looped) on the game's 3D provider, as its sound effects are
+static void
+TestSfx(void)
+{
+	HMODULE mss = GetModuleHandleA("mss32.dll");
+	auto info = (int (WINAPI *)(void *, void *))GetProcAddress(mss, "_AIL_set_3D_sample_info@8");
+	auto loops = (void (WINAPI *)(void *, int))GetProcAddress(mss, "_AIL_set_3D_sample_loop_count@8");
+	auto vol = (void (WINAPI *)(void *, int))GetProcAddress(mss, "_AIL_set_3D_sample_volume@8");
+	auto start = (void (WINAPI *)(void *))GetProcAddress(mss, "_AIL_start_3D_sample@4");
+	if(!provider3D || !testSample || !info || !loops || !vol || !start) { Log("test: no 3D provider for a sound effect"); return; }
+	static short tone[22050];
+	for(int i = 0; i < 22050; i++) tone[i] = (short)(8000 * sin(i * 2 * 3.14159265 * 440 / 22050));
+	struct { int format; const void *data; unsigned len, rate; int bits, channels; unsigned samples, block; const void *initial; } si =
+		{ 1, tone, sizeof(tone), 22050, 16, 1, 22050, 2, tone };	// WAVE_FORMAT_PCM, mono
+	void *s = testSample;
+	int ok = info(s, &si);
+	loops(s, 0);
+	vol(s, 127);
+	start(s);
+	Log("test: 3D sample %p playing (%d)", s, ok);
+}
 static BOOL (WINAPI *RealPeekMessage)(LPMSG, HWND, UINT, UINT, UINT);
 static BOOL WINAPI
 TestPeekMessage(LPMSG msg, HWND wnd, UINT first, UINT last, UINT remove)
@@ -292,9 +370,11 @@ TestPeekMessage(LPMSG msg, HWND wnd, UINT first, UINT last, UINT remove)
 		((PlayFrontEndTrackFn)game->playFrontEndTrack)((void*)game->dmAudio, nullptr, (unsigned)track, 1);
 	}
 	if(menu >= 0) game->menuTest(menu);
+	if(InterlockedExchange(&testSfx, -1) == 1) TestSfx();
 	LONG rel = InterlockedExchange(&testRelease, -1);
-	if(rel == 0) Log("test: release %d", HookHandleRelease(gameDig));
-	if(rel == 1) Log("test: reacquire %d", HookHandleReacquire(gameDig));
+	typedef void (__fastcall *SampleManagerFn)(void *self, void *);	// thiscall; `this` is not used
+	if(rel == 0) { Log("test: release"); ((SampleManagerFn)game->release)(nullptr, nullptr); }
+	if(rel == 1) { Log("test: reacquire"); ((SampleManagerFn)game->reacquire)(nullptr, nullptr); }
 	return RealPeekMessage(msg, wnd, first, last, remove);
 }
 
@@ -302,11 +382,12 @@ static DWORD WINAPI
 TestThread(LPVOID)
 {
 	char v[16];
-	int track = -1, delay = 20, menu = 0, release = 0;
+	int track = -1, delay = 20, menu = 0, release = 0, sfx = 0;
 	if(GetEnvironmentVariableA("MUSICTRACK_TEST_DELAY", v, sizeof(v))) delay = atoi(v);
 	if(GetEnvironmentVariableA("MUSICTRACK_TEST_TRACK", v, sizeof(v))) track = atoi(v);
 	if(GetEnvironmentVariableA("MUSICTRACK_TEST_MENU", v, sizeof(v))) menu = atoi(v);
 	if(GetEnvironmentVariableA("MUSICTRACK_TEST_RELEASE", v, sizeof(v))) release = atoi(v);
+	if(GetEnvironmentVariableA("MUSICTRACK_TEST_SFX", v, sizeof(v))) sfx = atoi(v);
 	volatile int *foreground = (int*)game->foreground, *state = (int*)game->state;
 	for(DWORD start = GetTickCount(), step = 0;; Sleep(20)) {
 		*foreground = 1;
@@ -314,6 +395,7 @@ TestThread(LPVOID)
 		if(s == 2 || s == 4) InterlockedCompareExchange((volatile LONG*)state, s + 1, s);	// the two film states
 		if(GetTickCount() - start >= (DWORD)delay * 1000 + step * 5000) {
 			if(step == 0 && track >= 0) InterlockedExchange(&testPlay, track);
+			if(step == 0 && sfx) InterlockedExchange(&testSfx, 1);
 			if(menu && step < 8) InterlockedExchange(&testMenu, step);
 			if(release && step >= 2 && step < 2 + 2 * release) InterlockedExchange(&testRelease, step % 2);	// release, reacquire, ...
 			step++;
@@ -375,6 +457,14 @@ DllMain(HINSTANCE self, DWORD reason, LPVOID)
 		VirtualProtect(slots[n], sizeof(*slots[n]), prot, &prot);
 	}
 	Log("hooks in");
+	if(ULONG_PTR *s = ImportSlot("mss32.dll", "_AIL_open_3D_provider@4")) {
+		RealOpen3D = (Open3DFn)*s; DWORD prot; VirtualProtect(s, 4, PAGE_READWRITE, &prot); *s = (ULONG_PTR)HookOpen3D; VirtualProtect(s, 4, prot, &prot);
+	}
+	char sfxv[4];
+	if(GetEnvironmentVariableA("MUSICTRACK_TEST_SFX", sfxv, sizeof(sfxv)))
+		if(ULONG_PTR *s = ImportSlot("mss32.dll", "_AIL_allocate_3D_sample_handle@4")) {
+			RealAlloc3D = (Alloc3DFn)*s; DWORD prot; VirtualProtect(s, 4, PAGE_READWRITE, &prot); *s = (ULONG_PTR)HookAlloc3D; VirtualProtect(s, 4, prot, &prot);
+		}
 
 	if(!game) { Log("not a 1.0 exe: no menu rows (the settings file still counts)"); return TRUE; }
 	game->menuInit();
