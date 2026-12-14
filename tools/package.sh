@@ -1,6 +1,6 @@
 #!/bin/bash
 # tools/package.sh -- dist/GTA-MusicTrack-<VERSION>.zip, the player's release: scripts/musictrack.asi and scripts/GTAMusic.exe
-# from the release build (tools/build.sh release), README.txt and CHANGELOG.txt (plain text, CRLF).
+# from the release build (tools/build.sh release), README.txt, LICENSE.txt and CHANGELOG.txt (plain text, CRLF).
 # Refuses while CHANGELOG.md has entries under "## Unreleased" or no "## <VERSION>" section, as gta-coop-core's package.sh does.
 # PACKAGE_DRAFT=1: packages anyway, as GTA-MusicTrack-<VERSION>-draft.zip.
 set -e
@@ -39,13 +39,14 @@ PY
 }
 plain README.md > "$stage/README.txt"
 plain CHANGELOG.md > "$stage/CHANGELOG.txt"
+sed 's/$/\r/' LICENSE > "$stage/LICENSE.txt"
 
 mkdir -p dist; zip="dist/$name.zip"; rm -f -- "$zip"
 python3 - "$stage" "$zip" <<'PY'
 import os, sys, zipfile
 stage, out = sys.argv[1:3]
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-	for rel in ["scripts/musictrack.asi", "scripts/GTAMusic.exe", "README.txt", "CHANGELOG.txt"]:
+	for rel in ["scripts/musictrack.asi", "scripts/GTAMusic.exe", "README.txt", "LICENSE.txt", "CHANGELOG.txt"]:
 		zi = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
 		zi.compress_type = zipfile.ZIP_DEFLATED
 		zi.external_attr = 0o644 << 16

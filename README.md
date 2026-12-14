@@ -5,6 +5,8 @@ plays from a small companion program, GTAMusic, instead of from the game, so OBS
 per program) can record the music apart from the game's other sound. Mute the music track in a video, replace it, or
 keep it at its own level.
 
+Questions, bug reports and news: the [Discord server](https://discord.gg/hBREqxz3Sc), with a channel for each of the author's mods.
+
 ## Supported games
 
 | Game | Version |
@@ -61,3 +63,8 @@ Windows (10 2004 or newer):
   Delete the file to go back to the defaults.
 - `scripts\musictrack.log` tells what the mod did at the game's start; include it when you report a problem.
 - To uninstall, delete `scripts\musictrack.asi` and `scripts\GTAMusic.exe`.
+
+## Licence
+
+MIT, see `LICENSE`. GTA III, Vice City and San Andreas are Rockstar Games' property; this project contains none of their
+code or files.

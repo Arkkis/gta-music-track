@@ -66,7 +66,7 @@ jobs:
           ( cd dist && sha256sum "$(basename "$zip")" ) > SHA256SUMS
           released=$(gh release view "v$v" --json tagName --jq .tagName 2>/dev/null || true)
           if [[ $zip != *-draft.zip ]]; then
-            [ -z "$released" ] || { echo "v$v is already released"; exit 0; }
+            if [ -n "$released" ]; then gh release upload "v$v" "$zip" SHA256SUMS --clobber; exit 0; fi  # same version rebuilt: its assets replaced
             awk -v v="$v" '$0 ~ "^## " v "( |$)" {on=1; next} /^## /{on=0} on' CHANGELOG.md > notes.md
             gh release create "v$v" "$zip" SHA256SUMS --title "GTA Music Track $v" --notes-file notes.md --target "$GITHUB_SHA" --latest
           elif [ -n "$released" ]; then
