@@ -36,6 +36,7 @@ ufd="$docs/$USERFILES"; rm -rf "${ufd:?}"; mkdir -p "$ufd"
 for f in "$HOME/Documents/$USERFILES"/*.set; do [ -f "$f" ] && cp "$f" "$ufd/"; done
 [ -z "$MUSICTRACK_SET" ] || printf "$MUSICTRACK_SET" > "$ufd/musictrack.set"	# e.g. 'separate=0\n': the mod's own settings
 for f in "$ufd"/*.set; do [ "$(basename "$f")" != musictrack.set ] && [ -f "$f" ] && printf '\0' | dd of="$f" bs=1 seek=$((SET_MODE_AT)) conv=notrunc 2> /dev/null; done
+for f in "$ufd"/*.set; do [ -n "$SET_MUSIC_AT" ] && [ "$(basename "$f")" != musictrack.set ] && [ -f "$f" ] && printf '\146' | dd of="$f" bs=1 seek=$((SET_MUSIC_AT)) conv=notrunc 2> /dev/null; done
 xp=
 if [ -z "$ASI_VISIBLE" ]; then
 	Xvfb "$disp" -screen 0 ${size}x24 +extension GLX -nolisten tcp > /dev/null 2>&1 & xp=$!

@@ -3,8 +3,8 @@
 musictrack.asi plays GTA's music from a process of its own, `GTAMusic.exe`, so OBS can record it as a separate track with
 per-application capture. It needs no setup: no virtual sink, cable, loopback or INI. The player hears no difference.
 
-Status: GTA III 1.0 is done and tested under Wine/PipeWire, waiting for the owner's hand test. VC is paused, unfinished
-(commit 72b5597). SA is not started.
+Status: GTA III 1.0 done, hand-tested by the owner. Vice City 1.0 done and tested under Wine/PipeWire, waiting for the
+owner's hand test. SA is not started. One asi for both: `games[]` in musictrack.cpp tells the 1.0 exes apart by entry point.
 
 ## Layout
 
@@ -67,14 +67,30 @@ driver crashed mss32. Both drivers must be DirectSound, hence the creation handl
 - Settings: `<Documents>\GTA3 User Files\musictrack.set`, `separate=1`, `cutscenes=0` by default. A change applies to the
   next music stream that opens (next station, track or cutscene).
 
-## Test switches (III 1.0 only)
+## Menu and settings (Vice City 1.0, exe entry 0x267bf0)
+
+- Same two rows, inserted at rows 7-8 of page 3 (FEH_AUD) in the page table 0x6D8B70 (packed rows, 0xE2 per page), as
+  "change page" rows (action 4) whose target is page 3 itself. A hook of `CMenuManager::SwitchToNewScreen` (0x4983EF,
+  chained like the coop mod's) sees a switch to 3 from row 7/8 on page 3, toggles, saves and stays. `CText::Get` 0x584F30.
+- The radio station picker is drawn at a fixed place under the Radio Station row, so the rows get explicit places
+  (x 40, y 346/369) and Restore Defaults / Back move down (393/416). With 0,0 places they were drawn over the picker.
+- Settings: `<Documents>\GTA Vice City User Files\musictrack.set`.
+- Music (`IsMusic`, names compared without extension: VC's file callback turns `.ADF` into `.mp3` in the name):
+  stations WILD FLASH KCHAT FEVER VROCK VCPR ESPANT EMOTION WAVE, MISCOM, FINALE, the music interiors MALIBU STRIP MALLAMB
+  HOTEL, MP3 player files (outside AUDIO). Not music: street ambiences, POLICE, TAXI, bridge BCLOSED/BOPEN, mission WAVs.
+  Other `AUDIO\*.MP3` are cutscenes. At start VC probes every stream as `Z:AUDIO\<name>` (its "CD"), so `:` counts as a
+  folder separator.
+
+## Test switches (the 1.0 exes)
 
 - `MUSICTRACK_TEST_TRACK=<station 0-8> MUSICTRACK_TEST_DELAY=<s>`: plays a station after the delay, from the game's thread
-  inside its `PeekMessageA`.
+  inside its `PeekMessageA`. VC: use >= 20 s and sample after ~40 s.
+- VC gotcha: the owner's `gta_vc.set` has music volume 1 (of 64), so tests heard silence even unmodded; run.sh writes 102 at
+  `SET_MUSIC_AT` (vc/game.env, 0x5C2) in the test copy.
 - `MUSICTRACK_TEST_MENU=1`: opens Audio Setup on the first new row; `=2` also picks the rows every 5 s (4 picks).
 - `MUSICTRACK_DEBUG=1`: levels sent to the helper in `musictrack.log`, and `scripts\GTAMusic.log` from the helper.
 - run.sh environment (not arguments): `MUSICTRACK_SET='separate=0\n'` writes the test Documents' settings file.
-- Wait for the previous run: `until ! pgrep -f "Xvfb :96"`. Screenshots: `import -window root -display :96 x.png`.
+- Wait for the previous run: `while pgrep -f "^Xvfb :96"; do sleep 2; done` (without `^` it matches the waiting shell itself). Screenshots: `import -window root -display :96 x.png`.
 - Measuring: `pw-record --target <stream>` read silence here; move the helper's sink-input to a second null sink
   (`pactl move-sink-input`) and `parec -d <sink>.monitor` each.
 
@@ -89,9 +105,10 @@ driver crashed mss32. Both drivers must be DirectSound, hence the creation handl
 | Exit | helper (and Wine's `start.exe /exec` beside it) gone when the game ends |
 | OBS (this machine) | user plugin `linux-pipewire-audio` ("Application Audio Capture (PipeWire)") lists by executable first (Match Priority), so it shows `GTAMusic` |
 
-## VC / SA
+Vice City (same day): helper `GTAMusic`/`GTAMusic`, game `gtavcasi.exe`; Fever over 25 s, option on: helper 3049, game 0;
+option off: game 2540, helper 0; rows render below the picker, toggle and save (`MUSICTRACK_TEST_MENU=2`); helper exits.
 
-- **VC:** paused WIP in 72b5597 (stations open as `AUDIO\<station>.mp3`). Needs this redesign ported: same Miles calls,
-  VC menu/text addresses, its own station list.
+## SA
+
 - **SA:** no Miles; its own DirectSound layer (`CAEAudioHardware`). The fake device approach could serve its streaming
   channel. Separate hook set.
