@@ -16,6 +16,16 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+
+// The test switches (AGENTS.md): read only in the debug build; the release build (tools/build.sh release) never sees them
+#ifdef MUSICTRACK_RELEASE
+#define TestEnv(name, buf, size) 0
+#else
+#define TestEnv(name, buf, size) GetEnvironmentVariableA(name, buf, size)
+#endif
+#ifndef MUSICTRACK_VERSION
+#define MUSICTRACK_VERSION "dev"
+#endif
 #include <stdlib.h>
 #include <math.h>
 
@@ -233,7 +243,7 @@ static void
 OpenMusicDriver(unsigned rate, int bits, int chans)
 {
 	char v[4];
-	if(GetEnvironmentVariableA("MUSICTRACK_TEST_NOMUSIC", v, sizeof(v))) { Log("test: no music driver"); return; }
+	if(TestEnv("MUSICTRACK_TEST_NOMUSIC", v, sizeof(v))) { Log("test: no music driver"); return; }
 	if(!MilesWaveOutOpen) { Log("this mss32.dll has no AIL_waveOutOpen: the music stays in the game"); return; }
 	PCMWAVEFORMAT fmt = {};
 	fmt.wf.wFormatTag = WAVE_FORMAT_PCM;
@@ -388,11 +398,11 @@ TestThread(LPVOID)
 {
 	char v[16];
 	int track = -1, delay = 20, menu = 0, release = 0, sfx = 0;
-	if(GetEnvironmentVariableA("MUSICTRACK_TEST_DELAY", v, sizeof(v))) delay = atoi(v);
-	if(GetEnvironmentVariableA("MUSICTRACK_TEST_TRACK", v, sizeof(v))) track = atoi(v);
-	if(GetEnvironmentVariableA("MUSICTRACK_TEST_MENU", v, sizeof(v))) menu = atoi(v);
-	if(GetEnvironmentVariableA("MUSICTRACK_TEST_RELEASE", v, sizeof(v))) release = atoi(v);
-	if(GetEnvironmentVariableA("MUSICTRACK_TEST_SFX", v, sizeof(v))) sfx = atoi(v);
+	if(TestEnv("MUSICTRACK_TEST_DELAY", v, sizeof(v))) delay = atoi(v);
+	if(TestEnv("MUSICTRACK_TEST_TRACK", v, sizeof(v))) track = atoi(v);
+	if(TestEnv("MUSICTRACK_TEST_MENU", v, sizeof(v))) menu = atoi(v);
+	if(TestEnv("MUSICTRACK_TEST_RELEASE", v, sizeof(v))) release = atoi(v);
+	if(TestEnv("MUSICTRACK_TEST_SFX", v, sizeof(v))) sfx = atoi(v);
 	volatile int *foreground = (int*)game->foreground, *state = (int*)game->state;
 	for(DWORD start = GetTickCount(), step = 0;; Sleep(20)) {
 		*foreground = 1;
@@ -434,7 +444,7 @@ DllMain(HINSTANCE self, DWORD reason, LPVOID)
 	}
 	else snprintf(setPath, sizeof(setPath), "%s\\musictrack.set", pluginDir);
 	ReadSettings();
-	Log("loaded in %s: music on its own track %d, cutscenes %d (%s)", game ? game->name : "an exe of another version", optSeparate,
+	Log("musictrack " MUSICTRACK_VERSION " loaded in %s: music on its own track %d, cutscenes %d (%s)", game ? game->name : "an exe of another version", optSeparate,
 		optCutscenes, setPath);
 
 	if(game && game->audioInit) {
@@ -473,7 +483,7 @@ DllMain(HINSTANCE self, DWORD reason, LPVOID)
 		RealOpen3D = (Open3DFn)*s; DWORD prot; VirtualProtect(s, 4, PAGE_READWRITE, &prot); *s = (ULONG_PTR)HookOpen3D; VirtualProtect(s, 4, prot, &prot);
 	}
 	char sfxv[4];
-	if(GetEnvironmentVariableA("MUSICTRACK_TEST_SFX", sfxv, sizeof(sfxv)))
+	if(TestEnv("MUSICTRACK_TEST_SFX", sfxv, sizeof(sfxv)))
 		if(ULONG_PTR *s = ImportSlot("mss32.dll", "_AIL_allocate_3D_sample_handle@4")) {
 			RealAlloc3D = (Alloc3DFn)*s; DWORD prot; VirtualProtect(s, 4, PAGE_READWRITE, &prot); *s = (ULONG_PTR)HookAlloc3D; VirtualProtect(s, 4, prot, &prot);
 		}
@@ -482,7 +492,7 @@ DllMain(HINSTANCE self, DWORD reason, LPVOID)
 	game->menuInit();
 	char v[16];
 	ULONG_PTR *peek = ImportSlot("user32.dll", "PeekMessageA");
-	if((GetEnvironmentVariableA("MUSICTRACK_TEST_TRACK", v, sizeof(v)) || GetEnvironmentVariableA("MUSICTRACK_TEST_MENU", v, sizeof(v))) && peek) {
+	if((TestEnv("MUSICTRACK_TEST_TRACK", v, sizeof(v)) || TestEnv("MUSICTRACK_TEST_MENU", v, sizeof(v))) && peek) {
 		DWORD prot;
 		RealPeekMessage = (BOOL (WINAPI*)(LPMSG, HWND, UINT, UINT, UINT))*peek;
 		VirtualProtect(peek, sizeof(*peek), PAGE_READWRITE, &prot);

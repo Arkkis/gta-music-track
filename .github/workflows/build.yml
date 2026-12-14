@@ -1,0 +1,81 @@
+# Builds musictrack.asi and GTAMusic.exe (debug with the test switches, and the release zip) on every commit that touches the code.
+# The same toolchain as the co-op plugins' workflows: clang-cl and lld 19 with the MSVC CRT and Windows SDK from xwin (pinned).
+# This mod uses no plugin-sdk, so there is no SDK commit to pin.
+# Version: VERSION (semver, checked); the artifact is named <VERSION>+g<commit>, semver build metadata.
+# A push to the default branch also releases: v<VERSION> with the zip when CHANGELOG.md has its heading and nothing under
+# Unreleased (once per version), else the prerelease v<VERSION>-dev.<run> (only the newest kept). Bump VERSION after a release.
+name: build
+on:
+  push:
+    paths: &code [src/**, helper/**, tools/**, VERSION, CHANGELOG.md, README.md, .github/workflows/build.yml]
+  pull_request:
+    paths: *code
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  XWIN: 0.10.0
+  LLVM: 19
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        id: v
+        run: |
+          v=$(tr -d ' \r\n' < VERSION)
+          echo "$v" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' \
+            || { echo "::error file=VERSION::'$v' is not MAJOR.MINOR.PATCH"; exit 1; }
+          echo "version=$v+g${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - name: clang-cl, lld and llvm-rc
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq clang-$LLVM lld-$LLVM llvm-$LLVM
+          mkdir -p ~/llvm
+          ln -s /usr/lib/llvm-$LLVM/bin/clang ~/llvm/clang-cl
+          ln -s /usr/lib/llvm-$LLVM/bin/lld-link ~/llvm/lld-link
+          ln -s /usr/lib/llvm-$LLVM/bin/llvm-rc ~/llvm/llvm-rc
+          echo ~/llvm >> "$GITHUB_PATH"
+      - name: MSVC CRT and Windows SDK (xwin; accepts Microsoft's licence; not cached, so no workflow run can hand it on)
+        run: |
+          curl -sSfL "https://github.com/Jake-Shadle/xwin/releases/download/$XWIN/xwin-$XWIN-x86_64-unknown-linux-musl.tar.gz" | tar xz
+          "xwin-$XWIN-x86_64-unknown-linux-musl/xwin" --accept-license --arch x86 splat --output ~/msvc-splat
+      - name: MSVC_ROOT in the layout tools/build.sh reads
+        run: |
+          s=~/msvc-splat r=~/msvc
+          mkdir -p $r/vc/tools/msvc/14/lib $r/kits/10/include/10 $r/kits/10/lib/10/ucrt $r/kits/10/lib/10/um
+          ln -s $s/crt/include $r/vc/tools/msvc/14/include
+          ln -s $s/crt/lib/x86 $r/vc/tools/msvc/14/lib/x86
+          for d in ucrt um shared; do ln -s $s/sdk/include/$d $r/kits/10/include/10/$d; done
+          for d in ucrt um; do ln -s $s/sdk/lib/$d/x86 $r/kits/10/lib/10/$d/x86; done
+          echo "MSVC_ROOT=$r" >> "$GITHUB_ENV"
+      - name: Debug build (test switches)
+        run: tools/build.sh
+      - name: Release build and zip
+        run: PACKAGE_DRAFT=1 tools/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GTA-MusicTrack-${{ steps.v.outputs.version }}
+          path: dist/*.zip
+      - name: Release
+        if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(tr -d ' \r\n' < VERSION); zip=$(ls dist/*.zip)
+          ( cd dist && sha256sum "$(basename "$zip")" ) > SHA256SUMS
+          released=$(gh release view "v$v" --json tagName --jq .tagName 2>/dev/null || true)
+          if [[ $zip != *-draft.zip ]]; then
+            [ -z "$released" ] || { echo "v$v is already released"; exit 0; }
+            awk -v v="$v" '$0 ~ "^## " v "( |$)" {on=1; next} /^## /{on=0} on' CHANGELOG.md > notes.md
+            gh release create "v$v" "$zip" SHA256SUMS --title "GTA Music Track $v" --notes-file notes.md --target "$GITHUB_SHA" --latest
+          elif [ -n "$released" ]; then
+            echo "::warning file=VERSION::v$v is already released: bump VERSION, a dev build of it would sort below the release"
+          else
+            t="v$v-dev.$GITHUB_RUN_NUMBER"
+            { echo "Development build of $v (commit ${GITHUB_SHA::7}), not a release. Changes since the last release:"; echo
+              awk '/^## Unreleased/{on=1; next} /^## /{on=0} on' CHANGELOG.md; } > notes.md
+            gh release create "$t" "$zip" SHA256SUMS --prerelease --title "GTA Music Track $v-dev.$GITHUB_RUN_NUMBER" --notes-file notes.md --target "$GITHUB_SHA"
+            gh release list --limit 100 --json tagName,isPrerelease --jq '.[] | select(.isPrerelease) | .tagName' \
+              | grep -e '-dev\.' | grep -vx "$t" | while read -r old; do gh release delete "$old" --yes --cleanup-tag; done
+          fi

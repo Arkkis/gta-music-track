@@ -1,0 +1,63 @@
+# GTA Music Track
+
+An ASI mod for GTA III, Vice City and San Andreas that puts all of the game's music on its own audio track. The music
+plays from a small companion program, GTAMusic, instead of from the game, so OBS (or any recorder that captures audio
+per program) can record the music apart from the game's other sound. Mute the music track in a video, replace it, or
+keep it at its own level.
+
+## Supported games
+
+| Game | Version |
+|---|---|
+| GTA III | 1.0 (English) |
+| GTA Vice City | 1.0 (English) |
+| GTA San Andreas | 1.0 US |
+
+The Steam, Rockstar Launcher and Definitive Edition releases are not 1.0: downgrade them first. On any other exe
+version the mod loads but does nothing.
+
+## Install
+
+1. Install an ASI loader in the game folder (next to the game's exe), if you don't have one:
+   [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases) as `dinput8.dll`.
+   For San Andreas, Silent's ASI Loader (`vorbisFile.dll`) works too.
+2. Copy the `scripts` folder from this zip into the game folder, so that you have `scripts\musictrack.asi` and
+   `scripts\GTAMusic.exe`. Keep the two files together.
+3. On Linux with Steam/Proton and the dinput8.dll loader, set the game's launch options to
+   `WINEDLLOVERRIDES="dinput8=n,b" %command%` so Wine loads the loader.
+
+Start the game. GTAMusic starts with it and quits with it; you don't run it yourself.
+
+## Options
+
+Two rows on the game's Audio Setup page (Options > Audio Setup):
+
+- **Music on own track** (default On): the music plays from GTAMusic. Off: the music plays in the game as usual.
+- **Cutscenes on music track** (default Off): cutscene soundtracks go to GTAMusic too. Their dialogue is in the same
+  sound file as their music, so it goes along with it.
+
+The game's music volume slider still sets the music's volume.
+
+## OBS setup
+
+Linux (PipeWire):
+
+1. Add a source **Application Audio Capture (PipeWire)** and pick **GTAMusic**.
+2. Capture the game's own sound the same way (pick the game) or with your desktop audio.
+3. In Settings > Output > Recording, enable a second audio track, and in Edit > Advanced Audio Properties tick only
+   that track for the GTAMusic source (and keep the game source off it).
+
+Windows (10 2004 or newer):
+
+1. Add a source **Application Audio Capture** and pick the **[GTAMusic.exe]: GTA Music** window.
+2. Add another Application Audio Capture for the game's exe for its sound without the music.
+3. Assign the tracks in Advanced Audio Properties as above.
+
+## Notes
+
+- Some Proton versions name the stream **GTAMusic.exe** instead of **GTAMusic**. It's the same program; pick that one.
+- Your settings are saved in `Documents\GTA3 User Files\musictrack.set`, `Documents\GTA Vice City User Files\musictrack.set`
+  or `Documents\GTA San Andreas User Files\musictrack.set` (under Proton, inside the game's prefix).
+  Delete the file to go back to the defaults.
+- `scripts\musictrack.log` tells what the mod did at the game's start; include it when you report a problem.
+- To uninstall, delete `scripts\musictrack.asi` and `scripts\GTAMusic.exe`.

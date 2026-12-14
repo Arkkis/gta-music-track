@@ -1,0 +1,14 @@
+# Changelog: GTA Music Track
+
+What changed for players of the music track mod, newest first.
+Changes not yet in a release wait under Unreleased.
+
+## Unreleased
+
+## 1.0.0
+
+- GTA III 1.0, Vice City 1.0 and San Andreas 1.0 US: all the game's music (the radio stations, the mission and menu music) plays from a small program of its own, GTAMusic, so OBS can record it on an audio track apart from the rest of the game's sound.
+- Two new rows on each game's Audio Setup page: "Music on own track" (On by default; Off puts the music back in the game's own sound) and "Cutscenes on music track" (Off by default; On sends cutscene soundtracks, with their dialogue, to the music track too).
+- The music keeps the game's music volume and, in San Andreas, the game's radio EQ.
+- Your choices are saved in musictrack.set in the game's User Files folder, separately for each game.
+- Alt-tabbing out of the game and back keeps the music on its own track and the game's sound effects working.

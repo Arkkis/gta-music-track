@@ -13,6 +13,13 @@
 #include <windows.h>
 #include <string.h>
 
+// The test switches (AGENTS.md): read only in the debug build; the release build (tools/build.sh release) never sees them
+#ifdef MUSICTRACK_RELEASE
+#define TestEnv(name, buf, size) 0
+#else
+#define TestEnv(name, buf, size) GetEnvironmentVariableA(name, buf, size)
+#endif
+
 void Log(const char *fmt, ...);
 void SaveSettings(void);
 extern int optSeparate, optCutscenes;
@@ -133,7 +140,7 @@ MenuTestIII(int step)
 	if(!textGet) return;
 	if(step == 0) { Screen() = pageAudio; Option() = rowAt; Log("test: Audio Setup page open"); return; }
 	char v[4];
-	if(step > 4 || !GetEnvironmentVariableA("MUSICTRACK_TEST_MENU", v, sizeof(v)) || v[0] != '2') return;
+	if(step > 4 || !TestEnv("MUSICTRACK_TEST_MENU", v, sizeof(v)) || v[0] != '2') return;
 	Screen() = step & 1 ? pageSeparate : pageCutscenes;
 	Log("test: picked row %d", step & 1 ? rowAt : rowAt + 1);
 }
@@ -214,7 +221,7 @@ MenuTestVC(int step)
 	SwitchFn sw = (SwitchFn)FN_SwitchToNewScreen;	// through the hook, as the menu calls it
 	if(step == 0) { sw((void *)ADDR_FrontEndMenuManager, pageAudio); Option() = rowAt; Log("test: Audio Setup page open"); return; }
 	char v[4];
-	if(step > 4 || !GetEnvironmentVariableA("MUSICTRACK_TEST_MENU", v, sizeof(v)) || v[0] != '2') return;
+	if(step > 4 || !TestEnv("MUSICTRACK_TEST_MENU", v, sizeof(v)) || v[0] != '2') return;
 	Option() = step & 1 ? rowAt : rowAt + 1;
 	Log("test: picked row %d", Option());
 	sw((void *)ADDR_FrontEndMenuManager, pageAudio);

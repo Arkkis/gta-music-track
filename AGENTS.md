@@ -16,7 +16,9 @@ owner's hand test. San Andreas 1.0 US done and sanity-checked under Wine, waitin
 | `src/sa.cpp` | San Andreas: wraps the music streaming buffer, its pump thread and its two menu rows |
 | `src/ring.h` | The shared memory between the ASI and the helper |
 | `helper/gtamusic.cpp` | `build/GTAMusic.exe`: plays the music on the default output |
-| `tools/build.sh` | 32-bit MSVC-ABI build with clang-cl against `/opt/msvc`, as in gta-coop-core |
+| `tools/build.sh [release]` | 32-bit MSVC-ABI build with clang-cl against `/opt/msvc`, as in gta-coop-core. `release`: into `build-release/` with `/DMUSICTRACK_RELEASE` (the `TestEnv` macro reads no `MUSICTRACK_TEST_*` switch); both log `VERSION` in the "loaded in" line |
+| `tools/package.sh` | `dist/GTA-MusicTrack-<VERSION>.zip` (scripts/ both exes, README.txt, CHANGELOG.txt); refuses while CHANGELOG.md has Unreleased entries or no `## <VERSION>`, `PACKAGE_DRAFT=1` for a -draft zip |
+| `.github/workflows/build.yml` | CI as the co-op plugins': clang/lld/llvm-rc 19 + xwin 0.10.0; a push to the default branch releases v<VERSION> (or a -dev prerelease) |
 | `tools/run.sh iii [-t s] [VAR=val…]` | Runs the 1.0 exe under Wine on Xvfb :96, with sound, in `sandbox/iii/` (own prefix and Documents, copied data; the Steam install is never written). Options in the script's header |
 | `iii/game.env`, `iii/local.env` | The game's run settings; untracked `STEAM=`, `EXE=` paths |
 
@@ -88,6 +90,8 @@ driver crashed mss32. Both drivers must be DirectSound, hence the creation handl
   folder separator.
 
 ## Test switches (the 1.0 exes)
+
+Debug build only (`tools/build.sh`); new switches go through `TestEnv()`, so the release build drops them. `MUSICTRACK_DEBUG` stays in both.
 
 - `MUSICTRACK_TEST_TRACK=<station 0-8> MUSICTRACK_TEST_DELAY=<s>`: plays a station after the delay, from the game's thread
   inside its `PeekMessageA`. VC: use >= 20 s and sample after ~40 s.
