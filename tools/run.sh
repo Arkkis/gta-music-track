@@ -9,7 +9,7 @@
 set -e
 root="$(cd "$(dirname "$0")/.." && pwd)"
 game=$1; shift || true
-[ -f "$root/$game/game.env" ] || { echo "usage: tools/run.sh iii [...]" >&2; exit 2; }
+[ -f "$root/$game/game.env" ] || { echo "usage: tools/run.sh iii|vc [...]" >&2; exit 2; }
 . "$root/$game/game.env"; [ -f "$root/$game/local.env" ] && . "$root/$game/local.env"
 EXE=${EXE/#\~/$HOME}
 g="$root/sandbox/$game"; t=60; name=one; disp=:96; env=(); size=${ASI_SIZE:-1280x720}
