@@ -41,6 +41,12 @@ process.
    is not in the game's process tree (else Windows OBS capturing the game would hear the music too). It plays the ring
    through waveOut (4 × 15 ms buffers, catches up past 120 ms), keeps a minimized window "GTA Music" for OBS's window list,
    and exits when the game process ends.
+7. Under Wine/Proton the relaunch goes through `/usr/bin/env PULSE_PROP=… PULSE_PROP_OVERRIDE=… <wine> GTAMusic.exe <pid>
+   play`, `<wine>` being the `wine` beside `wineserver` (from `Z:\proc\self\maps`, which through Wine is the server's).
+   Reason: libpulse names every Wine stream's `application.process.binary` `wine-preloader`, and the OBS PipeWire plugin
+   lists apps by that by default, so the game and the helper were one entry. A Windows-side `SetEnvironmentVariable` never
+   reaches a Wine process's Unix environment; a Unix program's command line does. Result: binary and name `GTAMusic`.
+   The game's own stream stays `wine-preloader` (its environment is fixed before the ASI loads).
 
 Which files are music: the station WAVs, `mp3\*`, `MISCOM.WAV`, `END.MP3`; a cutscene's `AUDIO\*.MP3` (also has its
 dialogue) only with the cutscene option.
@@ -76,12 +82,12 @@ driver crashed mss32. Both drivers must be DirectSound, hence the creation handl
 
 | Check | Result |
 |---|---|
-| Streams | `gta3asi.exe` and `GTAMusic.exe`, each its own `application.name` |
-| Station 2, option on | helper RMS 4564, game 0 |
+| Streams | game `wine-preloader`/`gta3asi.exe`; helper `application.process.binary` and `application.name` `GTAMusic` |
+| Station 2, option on | helper RMS 5286, game 0 |
 | Control, option off | game 4358, helper 0 (same level) |
 | Menu | rows render, labels toggle, settings file written; a real click + Return toggles too |
-| Exit | helper gone when the game ends |
-| OBS (this machine) | user plugin `linux-pipewire-audio` ("Application Audio Capture (PipeWire)") matches `application.name` |
+| Exit | helper (and Wine's `start.exe /exec` beside it) gone when the game ends |
+| OBS (this machine) | user plugin `linux-pipewire-audio` ("Application Audio Capture (PipeWire)") lists by executable first (Match Priority), so it shows `GTAMusic` |
 
 ## VC / SA
 

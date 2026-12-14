@@ -36,6 +36,32 @@ MakeWindow(HINSTANCE inst)
 	if(w) ShowWindow(w, SW_SHOWMINNOACTIVE);
 }
 
+// Under Wine: the DOS path of Wine's Unix loader `wine`, which is beside `wineserver` (Wine and Proton alike). /proc/self
+// opened through drive Z: is the wineserver's (it opens files for the processes), so its maps name the server's binary.
+// False on Windows.
+static bool
+WineLoader(char *out, DWORD size)
+{
+	HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+	if(!ntdll || !GetProcAddress(ntdll, "wine_get_version")) return false;
+	FILE *maps = fopen("Z:\\proc\\self\\maps", "r");
+	if(!maps) return false;
+	char line[1024], p[MAX_PATH] = "";
+	while(fgets(line, sizeof(line), maps)) {
+		char *path = strchr(line, '/'), *name = path ? strrchr(path, '/') : nullptr;
+		if(!name || strncmp(name, "/wineserver", 11) || name - path >= (int)sizeof(p) - 16) continue;
+		snprintf(p, sizeof(p), "Z:%.*s/wine", (int)(name - path), path);
+		break;
+	}
+	fclose(maps);
+	if(!p[0]) return false;
+	for(char *c = p; *c; c++) if(*c == '/') *c = '\\';
+	DWORD at = GetFileAttributesA(p);
+	if(at == INVALID_FILE_ATTRIBUTES || (at & FILE_ATTRIBUTE_DIRECTORY) || strlen(p) >= size) return false;
+	strcpy(out, p);
+	return true;
+}
+
 int WINAPI
 WinMain(HINSTANCE inst, HINSTANCE, LPSTR args, int)
 {
@@ -47,6 +73,34 @@ WinMain(HINSTANCE inst, HINSTANCE, LPSTR args, int)
 		snprintf(cmd, sizeof(cmd), "\"%s\" %lu play", exe, gamePid);
 		STARTUPINFOA si = { sizeof(si) };
 		PROCESS_INFORMATION pi;
+		// Wine/Proton: libpulse names a stream's executable after the Unix process, wine-preloader for every exe, and OBS's
+		// PipeWire application capture lists streams by that name. A Windows-side environment variable never reaches the
+		// Unix side, so there the player is started as `/usr/bin/env PULSE_PROP=… wine GTAMusic.exe <pid> play` (Wine runs
+		// a Unix program with its own arguments): libpulse then names it "GTAMusic". On Windows (or if this fails) it starts
+		// directly.
+		char loader[MAX_PATH] = "", wcmd[2 * MAX_PATH + 256];
+		bool wl = WineLoader(loader, sizeof(loader));
+		char dv[4];
+		if(GetEnvironmentVariableA("MUSICTRACK_DEBUG", dv, sizeof(dv))) {
+			char lp[MAX_PATH];
+			strcpy(lp, exe);
+			strcpy(strrchr(lp, '.'), "-start.log");
+			if(FILE *lf = fopen(lp, "w")) { fprintf(lf, "loader %d %s\n", wl, loader); fclose(lf); }
+		}
+		if(wl) {	// /usr/bin/env PULSE_PROP...=… <wine> <this exe> <pid> play: the variables reach the Unix side this way
+			char unixLoader[MAX_PATH];
+			strcpy(unixLoader, loader + 2);
+			for(char *c = unixLoader; *c; c++) if(*c == '\\') *c = '/';
+			static const char props[] = "application.process.binary=GTAMusic application.name=GTAMusic";
+			snprintf(wcmd, sizeof(wcmd), "/usr/bin/env \"PULSE_PROP=%s\" \"PULSE_PROP_OVERRIDE=%s\" \"%s\" \"%s\" %lu play", props, props,
+				unixLoader, exe, gamePid);
+			if(GetFileAttributesA("Z:\\usr\\bin\\env") != INVALID_FILE_ATTRIBUTES
+				&& CreateProcessA("Z:\\usr\\bin\\env", wcmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+				CloseHandle(pi.hThread);
+				CloseHandle(pi.hProcess);
+				return 0;
+			}
+		}
 		if(!CreateProcessA(exe, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return 2;
 		CloseHandle(pi.hThread);
 		CloseHandle(pi.hProcess);
