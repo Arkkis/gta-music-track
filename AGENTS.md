@@ -90,6 +90,11 @@ driver crashed mss32. Both drivers must be DirectSound, hence the creation handl
 - VC: the music volume byte is at `SET_MUSIC_AT` (vc/game.env, 0x5C2); run.sh writes 102 there in the test copy so a test
   always has music to measure (the owner's own value varies: 25 in ~/Documents, 49 in the Faugus prefix on 2026-12-14).
 - `MUSICTRACK_TEST_MENU=1`: opens Audio Setup on the first new row; `=2` also picks the rows every 5 s (4 picks).
+- `MUSICTRACK_TEST_RELEASE=<n>` (with TEST_TRACK): n alt-tabs, i.e. the game's driver released 10 s after the delay and taken
+  back 5 s later, through the plugin's hooks.
+- Alt-tab gotcha: `AIL_digital_handle_reacquire` reopens DirectSound WITHOUT the creation handler, so a released music driver came
+  back on the real sound card inside the game process (music in the game's track, the owner heard other sounds stop and music on
+  one side, 2026-12-14). The music driver is never released: `FakeDsHold` stops the fake play cursor instead.
 - `MUSICTRACK_DEBUG=1`: levels sent to the helper in `musictrack.log`, and `scripts\GTAMusic.log` from the helper.
 - run.sh environment (not arguments): `MUSICTRACK_SET='separate=0\n'` writes the test Documents' settings file.
 - Wait for the previous run: `while pgrep -f "^Xvfb :96"; do sleep 2; done` (without `^` it matches the waiting shell itself). Screenshots: `import -window root -display :96 x.png`.

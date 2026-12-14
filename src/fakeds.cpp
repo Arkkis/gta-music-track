@@ -34,6 +34,7 @@ struct FakeBuffer : IDirectSoundBuffer {
 	DWORD size = 0;
 	CRITICAL_SECTION cs;
 	bool playing = false, looping = false;
+	bool held = false;	// the game let its sound card go (FakeDsHold): the play cursor stands still
 	ULONGLONG base = 0;	// bytes played up to `since`
 	LONGLONG since = 0;
 	ULONGLONG copied = 0;	// bytes handed to the ring
@@ -46,7 +47,7 @@ struct FakeBuffer : IDirectSoundBuffer {
 	// bytes played in all, at this moment
 	ULONGLONG Played(void)
 	{
-		if(!playing || !fmt.nAvgBytesPerSec) return base;
+		if(!playing || held || !fmt.nAvgBytesPerSec) return base;
 		ULONGLONG n = (ULONGLONG)(Now() - since) * fmt.nAvgBytesPerSec / qpcFreq;
 		return base + n / fmt.nBlockAlign * fmt.nBlockAlign;
 	}
@@ -203,6 +204,25 @@ struct FakeBuffer : IDirectSoundBuffer {
 // the playing buffers, pumped by one thread
 static CRITICAL_SECTION listCs;
 static FakeBuffer *buffers;
+static bool holding;
+
+// The game lets its driver go while its window has no focus, and Miles takes the music driver's DirectSound back without asking
+// DsCreate (it would be a real one, in the game's process). So the music driver is never let go: while the game's is, this sound card
+// stands still, as the game's does, and Miles mixes nothing more into it until the game takes its driver back.
+void
+FakeDsHold(bool hold)
+{
+	EnterCriticalSection(&listCs);
+	holding = hold;
+	for(FakeBuffer *b = buffers; b; b = b->next) {
+		if(hold) b->Pump();
+		EnterCriticalSection(&b->cs);
+		if(hold) { b->base = b->Played(); b->held = true; }
+		else { b->held = false; b->since = Now(); }
+		LeaveCriticalSection(&b->cs);
+	}
+	LeaveCriticalSection(&listCs);
+}
 
 ULONG STDMETHODCALLTYPE
 FakeBuffer::Release(void)
@@ -274,6 +294,7 @@ struct FakeDs : IDirectSound {
 			Log("music output buffer: %lu bytes, %lu Hz, %u bit, %u channels", b->size, b->fmt.nSamplesPerSec, b->fmt.wBitsPerSample,
 				b->fmt.nChannels);
 			EnterCriticalSection(&listCs);
+			b->held = holding;
 			b->next = buffers;
 			buffers = b;
 			LeaveCriticalSection(&listCs);
@@ -306,6 +327,7 @@ struct FakeDs : IDirectSound {
 HRESULT WINAPI
 DsCreate(GUID *device, IDirectSound **out, IUnknown *outer)
 {
+	if(debug) Log("DirectSoundCreate %p (music device %p) %08lx", device, &musicDevice, device ? device->Data1 : 0);
 	if(device != &musicDevice) return DirectSoundCreate(device, out, outer);
 	*out = new FakeDs;
 	InterlockedExchange(&fakeOpened, 1);

@@ -37,6 +37,7 @@ enum {
 bool FakeDsInit(void);
 void *MusicDevice(void);
 bool HelperAlive(void);
+void FakeDsHold(bool hold);
 HRESULT WINAPI DsCreate(GUID *device, struct IDirectSound **out, IUnknown *outer);
 // menu.cpp
 void MenuInitIII(void);
@@ -222,18 +223,19 @@ HookCloseDigitalDriver(HDIG dig)
 	RealCloseDigitalDriver(dig);
 }
 
-// the game lets its driver go when its window loses focus and takes it back after: the music driver does the same
+// the game lets its driver go when its window loses focus and takes it back after: the music stands still meanwhile (FakeDsHold;
+// the music driver itself is kept, because Miles would take its DirectSound back from the real sound card)
 static int WINAPI
 HookHandleRelease(HDIG dig)
 {
-	if(dig == gameDig && musicDig) Log("game driver released (window lost focus): music driver too, %d", RealHandleRelease(musicDig));
+	if(dig == gameDig && musicDig) { FakeDsHold(true); Log("game driver released (window lost focus): music held"); }
 	return RealHandleRelease(dig);
 }
 
 static int WINAPI
 HookHandleReacquire(HDIG dig)
 {
-	if(dig == gameDig && musicDig) Log("game driver taken back: music driver too, %d", RealHandleReacquire(musicDig));
+	if(dig == gameDig && musicDig) { FakeDsHold(false); Log("game driver taken back: music goes on"); }
 	return RealHandleReacquire(dig);
 }
 
@@ -276,7 +278,9 @@ ImportSlot(const char *dll, const char *name)
 // route.
 // MUSICTRACK_TEST_MENU=1: at the same time the Audio Setup page opens on the first of the plugin's rows, and every 5 s after that
 // a step of menu.cpp's MenuTest runs. The game's code is called from its own thread, in its PeekMessageA call.
-static volatile LONG testPlay = -1, testMenu = -1;
+static volatile LONG testPlay = -1, testMenu = -1, testRelease = -1;
+static int WINAPI HookHandleRelease(HDIG dig);
+static int WINAPI HookHandleReacquire(HDIG dig);
 static BOOL (WINAPI *RealPeekMessage)(LPMSG, HWND, UINT, UINT, UINT);
 static BOOL WINAPI
 TestPeekMessage(LPMSG msg, HWND wnd, UINT first, UINT last, UINT remove)
@@ -288,6 +292,9 @@ TestPeekMessage(LPMSG msg, HWND wnd, UINT first, UINT last, UINT remove)
 		((PlayFrontEndTrackFn)game->playFrontEndTrack)((void*)game->dmAudio, nullptr, (unsigned)track, 1);
 	}
 	if(menu >= 0) game->menuTest(menu);
+	LONG rel = InterlockedExchange(&testRelease, -1);
+	if(rel == 0) Log("test: release %d", HookHandleRelease(gameDig));
+	if(rel == 1) Log("test: reacquire %d", HookHandleReacquire(gameDig));
 	return RealPeekMessage(msg, wnd, first, last, remove);
 }
 
@@ -295,10 +302,11 @@ static DWORD WINAPI
 TestThread(LPVOID)
 {
 	char v[16];
-	int track = -1, delay = 20, menu = 0;
+	int track = -1, delay = 20, menu = 0, release = 0;
 	if(GetEnvironmentVariableA("MUSICTRACK_TEST_DELAY", v, sizeof(v))) delay = atoi(v);
 	if(GetEnvironmentVariableA("MUSICTRACK_TEST_TRACK", v, sizeof(v))) track = atoi(v);
 	if(GetEnvironmentVariableA("MUSICTRACK_TEST_MENU", v, sizeof(v))) menu = atoi(v);
+	if(GetEnvironmentVariableA("MUSICTRACK_TEST_RELEASE", v, sizeof(v))) release = atoi(v);
 	volatile int *foreground = (int*)game->foreground, *state = (int*)game->state;
 	for(DWORD start = GetTickCount(), step = 0;; Sleep(20)) {
 		*foreground = 1;
@@ -307,6 +315,7 @@ TestThread(LPVOID)
 		if(GetTickCount() - start >= (DWORD)delay * 1000 + step * 5000) {
 			if(step == 0 && track >= 0) InterlockedExchange(&testPlay, track);
 			if(menu && step < 8) InterlockedExchange(&testMenu, step);
+			if(release && step >= 2 && step < 2 + 2 * release) InterlockedExchange(&testRelease, step % 2);	// release, reacquire, ...
 			step++;
 		}
 	}
