@@ -19,6 +19,7 @@ void Log(const char *fmt, ...);
 static GUID musicDevice;	// only its address counts: the device the music driver is opened on
 void *MusicDevice(void) { return &musicDevice; }
 static MusicRing *ring;
+MusicRing *MusicRingPtr(void) { return ring; }
 static volatile LONG fakeOpened;
 bool FakeDsOpened(void) { return fakeOpened != 0; }
 

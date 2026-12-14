@@ -4,7 +4,7 @@ musictrack.asi plays GTA's music from a process of its own, `GTAMusic.exe`, so O
 per-application capture. It needs no setup: no virtual sink, cable, loopback or INI. The player hears no difference.
 
 Status: GTA III 1.0 done, hand-tested by the owner. Vice City 1.0 done and tested under Wine/PipeWire, waiting for the
-owner's hand test. SA is not started. One asi for both: `games[]` in musictrack.cpp tells the 1.0 exes apart by entry point.
+owner's hand test. San Andreas 1.0 US done and sanity-checked under Wine, waiting for the owner's hand test. One asi for both: `games[]` in musictrack.cpp tells the 1.0 exes apart by entry point.
 
 ## Layout
 
@@ -13,6 +13,7 @@ owner's hand test. SA is not started. One asi for both: `games[]` in musictrack.
 | `src/musictrack.cpp` | Miles hooks, settings file, starting the helper, test switches. Built with the two below to `build/musictrack.asi` |
 | `src/fakeds.cpp` | A fake DirectSound device: the music driver's output, handed to the helper through `src/ring.h` |
 | `src/menu.cpp` | The two rows on the game's Audio Setup page (III 1.0 only) |
+| `src/sa.cpp` | San Andreas: wraps the music streaming buffer, its pump thread and its two menu rows |
 | `src/ring.h` | The shared memory between the ASI and the helper |
 | `helper/gtamusic.cpp` | `build/GTAMusic.exe`: plays the music on the default output |
 | `tools/build.sh` | 32-bit MSVC-ABI build with clang-cl against `/opt/msvc`, as in gta-coop-core |
@@ -128,7 +129,28 @@ driver crashed mss32. Both drivers must be DirectSound, hence the creation handl
 Vice City (same day): helper `GTAMusic`/`GTAMusic`, game `gtavcasi.exe`; Fever over 25 s, option on: helper 3049, game 0;
 option off: game 2540, helper 0; rows render below the picker, toggle and save (`MUSICTRACK_TEST_MENU=2`); helper exits.
 
-## SA
+## San Andreas 1.0 US (exe entry 0x424570, `src/sa.cpp`)
 
-- **SA:** no Miles; its own DirectSound layer (`CAEAudioHardware`). The fake device approach could serve its streaming
-  channel. Separate hook set.
+No Miles: SA has its own DirectSound8 layer (`CAEAudioHardware`). There is no fake device and no IDirectSound proxy; the
+game's device, listener and primary buffer are untouched (the VC Miles 3D-provider bug came from disturbing those).
+
+- **Hook:** the `E8` at 0x4D9A9A calls `CAEStreamingChannel::Initialise` (0x4F22F0, thiscall, ecx = channel). After the
+  real call the channel's buffer at channel+8 is replaced by `MusicBuffer`, a full IDirectSoundBuffer8 wrapper, if it is
+  PCM 16-bit stereo. A different E8 target there is chained and logged.
+- **Pump:** every 5 ms, reads the real play cursor's advance from a shadow of the game's Lock/Unlock writes, resamples
+  linearly from GetFrequency to 48000, applies the Radio EQ (the game's ParamEq through the `EqBand` proxy, RBJ peaking)
+  and the gain 10^(vol/2000), writes the ring. Ring format 48000/2/16.
+- **Route:** to the helper when the option is on, the helper is alive, and not (cutscene byte 0xB5F851 and cutscene option
+  off). While routed the real buffer sits at DSBVOLUME_MIN; SetVolume stores the game's value for the pump.
+- **Menu:** aScreens 0x8CE008, Audio Setup is page 3. Rows inserted at 6 and 7 (action 5, type from Restore Defaults,
+  target 3, x 57, y 355/379, align left); Restore Defaults to y 403, Back to y 427. SwitchToNewScreen 0x573680 (9-byte
+  trampoline) and CText::Get 0x6A0050 (5-byte) hooked. Menu manager 0xBA6748: screen int8 at +0x15D, item int at +0x54.
+  `MenuInitSA` checks page names and the x/y of the Radio Station row (57,260) and Restore Defaults (320,367) first.
+- **Settings:** `GTA San Andreas User Files\musictrack.set`, same as III/VC.
+- Other exes (e.g. the 5,971,456-byte gta-sa.exe) are not supported; the asi logs and stays out.
+
+**Sanity check (2026-12-14, Wine + Xvfb, game on a null sink):** game copy in the scratchpad (gtasa-treadmill's exe and
+ASI loader, gta-sa-reversed's data); run with `taskset -c 2`, `explorer /desktop=…,1280x720`. The game stays on the
+splash until the window gets a click (xdotool click every 4 s). Under Xvfb it needs about 75 s to the main menu. Mouse
+clicks need `mousedown`/`mouseup` with a pause. Result: music buffer 786432 bytes wrapped, rows render, a station preview
+on the Audio page reaches GTAMusic (peaks 3000-6500), the row toggles music back into the game and back, and the file saves.

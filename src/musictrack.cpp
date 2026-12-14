@@ -45,6 +45,9 @@ void MenuInitIII(void);
 void MenuTestIII(int step);
 void MenuInitVC(void);
 void MenuTestVC(int step);
+// sa.cpp
+void SaInit(void);
+void MenuInitSA(void);
 
 // The 1.0 exes, told apart by their entry point. Others (other versions) still get the music on its own track and the settings file.
 static const struct Game {
@@ -55,10 +58,12 @@ static const struct Game {
 	uintptr_t foreground, state;	// ForegroundApp, gGameState
 	uintptr_t playFrontEndTrack, dmAudio;	// cDMAudio::PlayFrontEndTrack(track, frontend), DMAudio
 	uintptr_t release, reacquire;	// cSampleManager::ReleaseDigitalHandle, ReacquireDigitalHandle: the game's alt-tab
+	void (*audioInit)(void);	// San Andreas: its own audio engine (sa.cpp) instead of Miles
 } games[] = {
 	{ 0x1c1e70, "GTA III 1.0", "GTA3 User Files", MenuInitIII, MenuTestIII, 0x60f000, 0x8f5838, 0x57cc80, 0x95cdbe, 0x5664b0, 0x5664f0 },
 	{ 0x267bf0, "Vice City 1.0", "GTA Vice City User Files", MenuInitVC, MenuTestVC, 0x6d59fc, 0x9b5f08, 0x5f9910, 0xa10b8a, 0x5d8040,
 		0x5d7ff0 },
+	{ 0x424570, "San Andreas 1.0", "GTA San Andreas User Files", MenuInitSA, nullptr, 0, 0, 0, 0, 0, 0, SaInit },
 };
 static const Game *game;
 
@@ -432,6 +437,13 @@ DllMain(HINSTANCE self, DWORD reason, LPVOID)
 	Log("loaded in %s: music on its own track %d, cutscenes %d (%s)", game ? game->name : "an exe of another version", optSeparate,
 		optCutscenes, setPath);
 
+	if(game && game->audioInit) {
+		if(!FakeDsInit()) { Log("no shared memory for the helper: nothing to do"); return TRUE; }
+		StartHelper();
+		game->audioInit();
+		game->menuInit();
+		return TRUE;
+	}
 	HMODULE mss = GetModuleHandleA("mss32.dll");
 	if(!mss) { Log("the game has no mss32.dll loaded: nothing to do"); return TRUE; }
 	if(!FakeDsInit()) { Log("no shared memory for the helper: nothing to do"); return TRUE; }
