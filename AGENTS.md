@@ -47,6 +47,8 @@ process.
    lists apps by that by default, so the game and the helper were one entry. A Windows-side `SetEnvironmentVariable` never
    reaches a Wine process's Unix environment; a Unix program's command line does. Result: binary and name `GTAMusic`.
    The game's own stream stays `wine-preloader` (its environment is fixed before the ASI loads).
+   Under Proton (Faugus = umu-run + Proton-CachyOS, prefix ~/Faugus/default, user `steamuser`) the stream comes out as
+   name `GTAMusic.exe`, binary unset, and it plays (helper RMS 1509, game 0, 2026-12-14); OBS lists it as `GTAMusic.exe`.
 
 Which files are music: the station WAVs, `mp3\*`, `MISCOM.WAV`, `END.MP3`; a cutscene's `AUDIO\*.MP3` (also has its
 dialogue) only with the cutscene option.
@@ -85,14 +87,18 @@ driver crashed mss32. Both drivers must be DirectSound, hence the creation handl
 
 - `MUSICTRACK_TEST_TRACK=<station 0-8> MUSICTRACK_TEST_DELAY=<s>`: plays a station after the delay, from the game's thread
   inside its `PeekMessageA`. VC: use >= 20 s and sample after ~40 s.
-- VC gotcha: the owner's `gta_vc.set` has music volume 1 (of 64), so tests heard silence even unmodded; run.sh writes 102 at
-  `SET_MUSIC_AT` (vc/game.env, 0x5C2) in the test copy.
+- VC: the music volume byte is at `SET_MUSIC_AT` (vc/game.env, 0x5C2); run.sh writes 102 there in the test copy so a test
+  always has music to measure (the owner's own value varies: 25 in ~/Documents, 49 in the Faugus prefix on 2026-12-14).
 - `MUSICTRACK_TEST_MENU=1`: opens Audio Setup on the first new row; `=2` also picks the rows every 5 s (4 picks).
 - `MUSICTRACK_DEBUG=1`: levels sent to the helper in `musictrack.log`, and `scripts\GTAMusic.log` from the helper.
 - run.sh environment (not arguments): `MUSICTRACK_SET='separate=0\n'` writes the test Documents' settings file.
 - Wait for the previous run: `while pgrep -f "^Xvfb :96"; do sleep 2; done` (without `^` it matches the waiting shell itself). Screenshots: `import -window root -display :96 x.png`.
-- Measuring: `pw-record --target <stream>` read silence here; move the helper's sink-input to a second null sink
-  (`pactl move-sink-input`) and `parec -d <sink>.monitor` each.
+- Measuring: `parec --monitor-stream=<sink-input index> --format=s16le --channels=2 --rate=32000` per stream, game run
+  with `PULSE_SINK=<a null sink>` (load it, then `pactl unload-module <its id>` when done). `pw-record --target` read silence.
+- NEVER `pactl move-sink-input` the helper or the game: WirePlumber remembers the move per application name in
+  ~/.local/state/wireplumber/stream-properties (`"target"`), so the owner's next real game sent GTAMusic into the test sink
+  (left loaded) and they heard no music (2026-12-14). Unload every test sink you load; after a test,
+  `grep '^Output.*GTAMusic' ~/.local/state/wireplumber/stream-properties` must show no `"target"`.
 
 ## Verified (2026-12-14, Wine + PipeWire, game on a null sink)
 
