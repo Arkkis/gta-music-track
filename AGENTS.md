@@ -41,7 +41,10 @@ process.
    is not in the game's process tree (else Windows OBS capturing the game would hear the music too). It plays the ring
    through waveOut (4 × 15 ms buffers, catches up past 120 ms), keeps a minimized window "GTA Music" for OBS's window list,
    and exits when the game process ends.
-7. Under Wine/Proton the relaunch goes through `/usr/bin/env PULSE_PROP=… PULSE_PROP_OVERRIDE=… <wine> GTAMusic.exe <pid>
+7. The helper carries a VERSIONINFO (`helper/gtamusic.rc`, ProductName `GTAMusic`): Wine/Proton's mmdevapi names a stream's
+   `application.name` after the exe's ProductName (else the file name), and under Proton/pressure-vessel that name won over
+   PULSE_PROP, so the helper showed as `GTAMusic.exe` there. llvm-rc takes an absolute `/data/...` path for a flag: pass it relative.
+   Under Wine/Proton the relaunch goes through `/usr/bin/env PULSE_PROP=… PULSE_PROP_OVERRIDE=… <wine> GTAMusic.exe <pid>
    play`, `<wine>` being the `wine` beside `wineserver` (from `Z:\proc\self\maps`, which through Wine is the server's).
    Reason: libpulse names every Wine stream's `application.process.binary` `wine-preloader`, and the OBS PipeWire plugin
    lists apps by that by default, so the game and the helper were one entry. A Windows-side `SetEnvironmentVariable` never
