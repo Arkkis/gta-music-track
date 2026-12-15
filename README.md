@@ -38,22 +38,23 @@ Rows on the game's Audio Setup page (Options > Audio Setup):
 - **Cutscenes on music track** (default Off): cutscene soundtracks go to GTAMusic too. Their dialogue is in the same
   sound file as their music, so it goes along with it.
 
-- **Internet radio** (default On, GTA III and Vice City for now): internet radio stations after the game's own stations. Off: only the
+- **Internet radio** (default On): internet radio stations after the game's own stations. Off: only the
   game's stations.
 
 The game's music volume slider still sets the music's volume.
 
 ## Internet radio
 
-In GTA III and Vice City, changing the station in a car goes on past the game's last station (in Vice City, the MP3
-player) to the stations listed in
+Changing the station in a car goes on past the game's last station (in Vice City, the MP3 player; in San Andreas, the
+User Track Player when it has tracks) to the stations listed in
 `scripts\musictrack-radio.txt`, then to radio off. GTAMusic plays them, so they land on the music track, at the game's
 music volume. They pause with the game and stop when you leave the car or turn the radio off.
 
 Hold the radio key in a car for a moment to open the station selector: every station at once, the game's in one column and
 the internet ones beside it. Point at one with the mouse cursor (or turn the wheel), then let go of the key (or click) to
 tune to it; letting go off every station, or right-clicking, cancels. The mouse turns nothing in the game while the selector
-is open. With a controller there is no cursor: the d-pad or the left stick moves the highlight, letting go of the radio
+is open. With a controller there is no cursor: the d-pad or the left stick moves the highlight (in San Andreas, where
+the d-pad's up and down are the station buttons, the stick and the d-pad's left and right), letting go of the radio
 button or pressing Cross tunes, Triangle cancels, and the controller drives nothing meanwhile. A quick tap of the key still
 goes to the next station, and an internet station you only tap past is not connected to.
 

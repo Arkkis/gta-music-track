@@ -14,7 +14,7 @@ owner's hand test. San Andreas 1.0 US done and sanity-checked under Wine, waitin
 | `src/fakeds.cpp` | A fake DirectSound device: the music driver's output, handed to the helper through `src/ring.h` |
 | `src/menu.cpp` | The two rows on the game's Audio Setup page (III 1.0 only) |
 | `src/sa.cpp` | San Andreas: wraps the music streaming buffer, its pump thread and its two menu rows |
-| `src/radio.cpp` | Internet radio: reads `musictrack-radio.txt`, the III 1.0 station hooks, tells the helper what to play (ring.h `net`) |
+| `src/radio.cpp` | Internet radio: reads `musictrack-radio.txt`, the III, VC and SA station hooks, tells the helper what to play (ring.h `net`); `radio_sel.inc` the station selector |
 | `src/ring.h` | The shared memory between the ASI and the helper |
 | `helper/gtamusic.cpp` | `build/GTAMusic.exe`: plays the music on the default output |
 | `helper/netradio.cpp`, `helper/minimp3.h` | The helper's internet radio: WinHTTP reader + minimp3 (CC0, lieff/minimp3 eeac2cf) decoder thread, waveOut player thread |
@@ -93,7 +93,7 @@ driver crashed mss32. Both drivers must be DirectSound, hence the creation handl
   Other `AUDIO\*.MP3` are cutscenes. At start VC probes every stream as `Z:AUDIO\<name>` (its "CD"), so `:` counts as a
   folder separator.
 
-## Internet radio (III 1.0 done; VC 1.0 done; hang + ducking fix waiting for the owner's hand test; SA not yet)
+## Internet radio (III 1.0 done; VC 1.0 done; hang + ducking fix waiting for the owner's hand test; SA 1.0 US written, waiting for the owner's hand test)
 
 - `scripts\musictrack-radio.txt`: `Name | URL` per line, `#` comments, UTF-8 (BOM skipped). Loaded in DllMain (`RadioLoad`);
   names shown upper case, accented letters folded to ASCII (III's font).
@@ -139,8 +139,20 @@ driver crashed mss32. Both drivers must be DirectSound, hence the creation handl
   VC target 0 while cMusicManager +0xC (m_bAnnouncementInProgress; +8 m_nAnnouncement, NO_TRACK 0x4C9: the announcement plays in
   the radio's place), 0.25 when cAudioManager::ShouldDuckMissionAudio (0x5DAE90, thiscall 0x78D718, slot 0/1; only when
   [0x78D718] initialised: uninitialised it returns 1 most calls) for either slot. III: 0.25 while AudioManager's mission audio
-  play status [0x885AAD] == 1 (the exe inlines ShouldDuckMissionAudio as that compare). SA plan: CAERadioTrackManager's own
-  volume/fade (speech ducking) the same way.
+  play status [0x885AAD] == 1 (the exe inlines ShouldDuckMissionAudio as that compare). SA: 0.3 while CAudioEngine (0xB6BC90) has mission audio
+  in slot 0 or 1 (IsMissionAudioSampleFinished 0x5072C0 false and GetMissionAudioEvent 0x5072D0 != -1; no 15 m check), 0.16
+  in wide screen (0xB6F065). The game's own m_RadioDuckedVolume (rtm+0x80) is stale while ours plays: UpdateRadioVolumes runs only
+  with its radio on.
+- **SA 1.0 US** (`namespace sa`, `RadioInitSA` from `MenuInitSA`; every site checked E8 to its original target, else no stations):
+  CAERadioTrackManager 0x8CB6F8 (+1 bDisplayStationName, +0x50 retuned ms, +0x6C listed, +0x70 listDown, +0x7C script request,
+  +0xAD Requested StationID, +0xE9 Active). Dial: 1-11, User Track Player (12) when 0xB6B976 > 0, ours, off (13). While ours plays
+  the game's radio is off (13), so its streaming channel is silent. Hooks: 0x4EB9F4 CheckForStationRetune (SelFrame, apply,
+  RadioOutput), 0x4EB9FD ...DuringPause (stop), 0x4EB72A/0x4EB753 NextStationJustUp/LastStationJustUp (pad+0x10/+0x12 d-pad
+  up/down just up; only SelFrame's taps count, and `listed` is set so the game's own ++/-- lands on the dial's next game station;
+  ours to ours or to off returns false), 0x53E4FA DisplayRadioStationName (selector drawn instead while open; CText::Get "FEA_NON"
+  answers the shown station's label via `RadioTextA`), 0x541DD7 UpdateMouse, 0x541E0B pad 0's CPad::Update. A pick sets listed/
+  listDown and retuned = now-1501 so the game retunes at once. Font: 8 bit (`FontPrint` folds wchar), CRGBA by value, style 2.
+  Volume: FrontEndMenuManager radio volume 0xBA6798 (0-64).
 - Finnish MP3 streams: Bauer's need `stream-redirect.bauermedia.fi/<dir>/<id>_128.mp3?aw_0_1st.bauer_loggedin=false&aw_0_1st.playerid=BMUK_tunein`
   (without playerid: 404; streaming.radioplay.fi / sharp-stream direct give the same fallback loop for every station); an
   ad preroll plays on each connect. YLE (AAC/HLS) and Nelonen (HLS AAC) have no MP3.
@@ -202,8 +214,8 @@ game's device, listener and primary buffer are untouched (the VC Miles 3D-provid
   and the gain 10^(vol/2000), writes the ring. Ring format 48000/2/16.
 - **Route:** to the helper when the option is on, the helper is alive, and not (cutscene byte 0xB5F851 and cutscene option
   off). While routed the real buffer sits at DSBVOLUME_MIN; SetVolume stores the game's value for the pump.
-- **Menu:** aScreens 0x8CE008, Audio Setup is page 3. Rows inserted at 6 and 7 (action 5, type from Restore Defaults,
-  target 3, x 57, y 355/379, align left); Restore Defaults to y 403, Back to y 427. SwitchToNewScreen 0x573680 (9-byte
+- **Menu:** aScreens 0x8CE008, Audio Setup is page 3. Rows MT_SEP, MT_CUT, MT_NET inserted at 6-8 (action 5, type from
+  Restore Defaults, target 3, x 57, y 354/375/396, align left; rows 9-11 checked empty); Restore Defaults to y 417, Back to y 438. SwitchToNewScreen 0x573680 (9-byte
   trampoline) and CText::Get 0x6A0050 (5-byte) hooked. Menu manager 0xBA6748: screen int8 at +0x15D, item int at +0x54.
   `MenuInitSA` checks page names and the x/y of the Radio Station row (57,260) and Restore Defaults (320,367) first.
 - **Settings:** `GTA San Andreas User Files\musictrack.set`, same as III/VC.

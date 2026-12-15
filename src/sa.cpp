@@ -23,7 +23,9 @@ void Log(const char *fmt, ...);
 void SaveSettings(void);
 bool HelperAlive(void);
 MusicRing *MusicRingPtr(void);
-extern int optSeparate, optCutscenes;
+extern int optSeparate, optCutscenes, optRadio;
+char *RadioTextA(const char *key);
+void RadioInitSA(void);
 
 namespace {
 
@@ -379,8 +381,8 @@ void __fastcall
 SwitchHook(void *menu, void *, signed char to)
 {
 	int option = Option();
-	if(to == pageAudio && Screen() == pageAudio && (option == rowAt || option == rowAt + 1)) {
-		int *opt = option == rowAt ? &optSeparate : &optCutscenes;
+	if(to == pageAudio && Screen() == pageAudio && option >= rowAt && option <= rowAt + 2) {
+		int *opt = option == rowAt ? &optSeparate : option == rowAt + 1 ? &optCutscenes : &optRadio;
 		*opt = !*opt;
 		SaveSettings();
 		return;	// the page stays, on the row
@@ -393,7 +395,8 @@ TextGetFn textGet;
 char *__fastcall
 TextGetHook(void *text, void *, const char *key)
 {
-	static char label[2][40];	// the menu keeps the returned text for the frame
+	if(char *n = RadioTextA(key)) return n;	// radio off's name while the game shows one of our stations
+	static char label[3][40];	// the menu keeps the returned text for the frame
 	if(key && !strcmp(key, "MT_SEP")) {
 		strcpy(label[0], optSeparate ? "Music on own track: On" : "Music on own track: Off");
 		return label[0];
@@ -401,6 +404,10 @@ TextGetHook(void *text, void *, const char *key)
 	if(key && !strcmp(key, "MT_CUT")) {
 		strcpy(label[1], optCutscenes ? "Cutscenes on music track: On" : "Cutscenes on music track: Off");
 		return label[1];
+	}
+	if(key && !strcmp(key, "MT_NET")) {
+		strcpy(label[2], optRadio ? "Internet radio: On" : "Internet radio: Off");
+		return label[2];
 	}
 	return textGet(text, key);
 }
@@ -433,7 +440,7 @@ MenuInitSA(void)
 	static const BYTE textGetStart[5] = { 0x83, 0xEC, 0x20, 0x56, 0x57 };	// sub esp, 20h; push esi; push edi
 	if(strcmp(audio.name, "FEH_AUD") || strcmp(audio.row[rowAt - 1].name, "FEA_RSS") || strcmp(audio.row[rowAt].name, "FET_DEF") ||
 		strcmp(audio.row[rowAt + 1].name, "FEDS_TB") || audio.row[rowAt - 1].x != 57 || audio.row[rowAt - 1].y != 260 ||
-		audio.row[rowAt].x != 320 || audio.row[rowAt].y != 367 || audio.row[10].action || audio.row[11].action || audio.row[10].name[0] ||
+		audio.row[rowAt].x != 320 || audio.row[rowAt].y != 367 || audio.row[9].action || audio.row[9].name[0] || audio.row[10].action || audio.row[11].action || audio.row[10].name[0] ||
 		audio.row[11].name[0] || !Hookable(FN_SwitchToNewScreen, switchStart, 9) || !Hookable(FN_CText_Get, textGetStart, 5)) {
 		Log("menu: the exe or its menu table is not the original's (another mod changed it): no menu rows");
 		return;
@@ -446,16 +453,18 @@ MenuInitSA(void)
 
 	DWORD prot;
 	VirtualProtect(&audio, sizeof(audio), PAGE_READWRITE, &prot);
-	memmove(&audio.row[rowAt + 2], &audio.row[rowAt], (10 - rowAt) * sizeof(MenuRow));
+	memmove(&audio.row[rowAt + 3], &audio.row[rowAt], 3 * sizeof(MenuRow));
 	// Left aligned like the Radio Station row, under the radio station icons (drawn at y 290-350); Restore Defaults and Back move down
 	// (menu units, 640 x 448). The rows 0-5 keep their places: the page's drawing knows the Radio Station row by its index.
-	MenuRow &def = audio.row[rowAt + 2], &back = audio.row[rowAt + 3];
-	audio.row[rowAt] = { actMenu, "MT_SEP", def.type, pageAudio, 0, 57, 355, alignLeft, 0 };
-	audio.row[rowAt + 1] = { actMenu, "MT_CUT", def.type, pageAudio, 0, 57, 379, alignLeft, 0 };
-	def.y = 403;
+	MenuRow &def = audio.row[rowAt + 3], &back = audio.row[rowAt + 4];
+	audio.row[rowAt] = { actMenu, "MT_SEP", def.type, pageAudio, 0, 57, 354, alignLeft, 0 };
+	audio.row[rowAt + 1] = { actMenu, "MT_CUT", def.type, pageAudio, 0, 57, 375, alignLeft, 0 };
+	audio.row[rowAt + 2] = { actMenu, "MT_NET", def.type, pageAudio, 0, 57, 396, alignLeft, 0 };
+	def.y = 417;
 	back.x = def.x;
-	back.y = 427;
+	back.y = 438;
 	back.align = def.align;
 	VirtualProtect(&audio, sizeof(audio), prot, &prot);
-	Log("menu: two rows on the Audio Setup page");
+	Log("menu: three rows on the Audio Setup page");
+	RadioInitSA();
 }

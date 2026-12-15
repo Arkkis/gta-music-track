@@ -5,6 +5,7 @@ Changes not yet in a release wait under Unreleased.
 
 ## Unreleased
 
+- San Andreas: the same internet radio. The next and previous station keys go past the game's stations (and the User Track Player) to the internet stations, then radio off; their names show where the game shows its own. Hold a station key in a car for the selector. A new Audio Setup row, "Internet radio". Internet stations duck under mission speech and in cutscenes.
 - Vice City and GTA III: fixed a hang when starting a new game or loading (the game's own streaming race, more likely with the music helper running). Starting a new game, loading or quitting to the menu now also turns the internet station off instead of carrying it into the new game.
 - Vice City and GTA III: internet stations duck like the game's radio: down to a quarter under mission speech and phone calls, silent while an announcement (the bridges) plays, then back up.
 - Vice City: the same internet radio, station selector and Audio Setup row as GTA III. The internet stations come after the MP3 player.
