@@ -61,7 +61,14 @@ goes to the next station, and an internet station you only tap past is not conne
 The file ships with Finnish stations. Add your own, one per line, as `Name | URL`: the URL is the stream's own address
 (often in the station's .m3u or .pls playlist, which opens in a text editor). Only MP3 streams play: AAC, Ogg and HLS
 (.m3u8) streams don't, so YLE's and Nelonen Media's stations are not in the list. Bauer Media's stations play an ad when
-they connect. Lines starting with `#` are comments. GTAMusic logs its connections to `scripts\GTAMusic.log`.
+they connect. Lines starting with `#` are comments. For example:
+
+```
+# my stations
+My Station | http://stream.example.com/live.mp3
+```
+
+Edit the file with the game closed; the stations are read when it starts. GTAMusic logs its connections to `scripts\GTAMusic.log`.
 
 ## OBS setup
 

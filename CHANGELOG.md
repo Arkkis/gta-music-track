@@ -5,13 +5,14 @@ Changes not yet in a release wait under Unreleased.
 
 ## Unreleased
 
-- San Andreas: the same internet radio. The next and previous station keys go past the game's stations (and the User Track Player) to the internet stations, then radio off; their names show where the game shows its own. Hold a station key in a car for the selector. A new Audio Setup row, "Internet radio". Internet stations duck under mission speech and in cutscenes.
-- Vice City and GTA III: fixed a hang when starting a new game or loading (the game's own streaming race, more likely with the music helper running). Starting a new game, loading or quitting to the menu now also turns the internet station off instead of carrying it into the new game.
-- Vice City and GTA III: internet stations duck like the game's radio: down to a quarter under mission speech and phone calls, silent while an announcement (the bridges) plays, then back up.
-- Vice City: the same internet radio, station selector and Audio Setup row as GTA III. The internet stations come after the MP3 player.
-- GTA III: internet radio. Stations listed in `scripts\musictrack-radio.txt` (`Name | URL`, one per line) come after the game's own stations when you change the station in a car, and play on the music track at the game's music volume. Ships with 14 Finnish stations. MP3 streams only.
-- GTA III: hold the radio key in a car to open a station selector with every station; pick one with the mouse and let go of the key. A tap still goes to the next station.
-- GTA III: a new Audio Setup row, "Internet radio" (On by default), to hide them.
+## 1.1.0
+
+- Internet radio in GTA III, Vice City and San Andreas: the stations listed in `scripts\musictrack-radio.txt` (`Name | URL`, one per line) come after the game's own stations when you change the station in a car (after the MP3 player in Vice City, after the User Track Player in San Andreas), then radio off. They play on the music track at the game's music volume, with their names shown like the game's. Ships with 14 Finnish stations. MP3 streams only.
+- Hold the radio key in a car to open a station selector with every station: pick one with the mouse cursor or the wheel, or with a controller (no cursor then). A quick tap still goes to the next station, and a station you only tap past is not connected to.
+- A new Audio Setup row in each game, "Internet radio" (On by default), to hide them.
+- Internet stations duck like the game's radio: quieter under mission speech and phone calls (and in San Andreas' cutscenes), silent while Vice City's and GTA III's announcements (the bridges) play.
+- Starting a new game, loading or quitting to the menu turns the internet station off.
+- Vice City and GTA III: fixed a hang when starting a new game or loading (the game's own streaming race, more likely with the music helper running).
 
 ## 1.0.0
 
