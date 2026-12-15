@@ -299,10 +299,12 @@ enum { PS_LX = 0, PS_LY = 1, PS_UP = 8, PS_DOWN = 9, PS_LEFT = 10, PS_RIGHT = 11
 static void __fastcall
 UpdatePadHook(void *pad, void *, int n)
 {
-	realUpdatePad(pad, n);
 	static const int offs[4] = { 0x08, 0x24, 0x1A, 0x22 };
 	BYTE *p = (BYTE *)pad;
-	short *ns = (short *)p, *joy = (short *)(p + PAD_JOY);	// NewState, PCTempJoyState
+	short joy[21];	// PCTempJoyState, which CPad::Update clears once it has read it
+	memcpy(joy, p + PAD_JOY, sizeof(joy));
+	realUpdatePad(pad, n);
+	short *ns = (short *)p;	// NewState
 	WORD mode = *(WORD *)(p + PAD_MODE);
 	padNow.up = ns[PS_UP] || ns[PS_LY] < -64;
 	padNow.down = ns[PS_DOWN] || ns[PS_LY] > 64;
