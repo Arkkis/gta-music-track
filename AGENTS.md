@@ -93,7 +93,7 @@ driver crashed mss32. Both drivers must be DirectSound, hence the creation handl
   Other `AUDIO\*.MP3` are cutscenes. At start VC probes every stream as `Z:AUDIO\<name>` (its "CD"), so `:` counts as a
   folder separator.
 
-## Internet radio (III 1.0 done; VC 1.0 done, waiting for the owner's hand test; SA not yet)
+## Internet radio (III 1.0 done; VC 1.0 done; hang + ducking fix waiting for the owner's hand test; SA not yet)
 
 - `scripts\musictrack-radio.txt`: `Name | URL` per line, `#` comments, UTF-8 (BOM skipped). Loaded in DllMain (`RadioLoad`);
   names shown upper case, accented letters folded to ASCII (III's font).
@@ -127,6 +127,20 @@ driver crashed mss32. Both drivers must be DirectSound, hence the creation handl
   clicks, ebx) is a naked thunk (`VcRetuneThunk`) returning the station from our dial (10 off, 0 first, else 1) in ebx and
   1 in al. Volume = sm[1] × fade sm[4] / 127² (cSampleManager 0x983B90). Pad: mode +0xEC, joystick state +0x96, controls off
   `*(WORD*)(pad+0xF0)`. Mouse invert 0xA10A4C/D. CFont: as III's, SetColor takes a CRGBA pointer.
+- CdStreamSync hang (III 1.0 and VC 1.0 alike, re3's "Deadlock fix 1"): the main thread sees nSectorsToRead (+4) ≠ 0, the
+  streaming thread zeroes it and skips the release (bLocked +0xD still 0), the main thread sets bLocked and waits INFINITE. Seen
+  as a VC new-game hang (coopvc's hang report: LoadAllRequestedModels → CdStreamSync). `CdFix` (both games, always, before the
+  station check) puts `CdWaitThunk` in place of the wait's `call [WaitForSingleObject]` (VC 0x40840A slot 0x6F23EC, III 0x40604A
+  slot 0x61D418, checked for `6A FF 50 FF 15 slot`): 10 ms waits while +4 ≠ 0; done unsignalled → spin until bReading (+0xE)
+  clears, drain the semaphore (a late release would let the next wait through early). Log: `cdstream: ... made safe`.
+- New game / load / quit to menu: CTimer ms (VC 0x974B2C, III 0x885B48) going back or jumping > 5 s clears netSel/netVeh (a new
+  vehicle at the old one's address otherwise resumed the station).
+- Ducking (the volume sent is × `Duck()`: −0.1/frame down, 20 frames hold, +0.04/frame up, like the game's 20+20 frame ramp):
+  VC target 0 while cMusicManager +0xC (m_bAnnouncementInProgress; +8 m_nAnnouncement, NO_TRACK 0x4C9: the announcement plays in
+  the radio's place), 0.25 when cAudioManager::ShouldDuckMissionAudio (0x5DAE90, thiscall 0x78D718, slot 0/1; only when
+  [0x78D718] initialised: uninitialised it returns 1 most calls) for either slot. III: 0.25 while AudioManager's mission audio
+  play status [0x885AAD] == 1 (the exe inlines ShouldDuckMissionAudio as that compare). SA plan: CAERadioTrackManager's own
+  volume/fade (speech ducking) the same way.
 - Finnish MP3 streams: Bauer's need `stream-redirect.bauermedia.fi/<dir>/<id>_128.mp3?aw_0_1st.bauer_loggedin=false&aw_0_1st.playerid=BMUK_tunein`
   (without playerid: 404; streaming.radioplay.fi / sharp-stream direct give the same fallback loop for every station); an
   ad preroll plays on each connect. YLE (AAC/HLS) and Nelonen (HLS AAC) have no MP3.

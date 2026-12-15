@@ -136,6 +136,75 @@ RadioText(const char *key)
 }
 
 static uintptr_t RelTarget(uintptr_t at) { return at + 5 + *(int *)(at + 1); }
+
+// CdStreamSync's wait (III and VC 1.0 alike): the game's own race, which hung VC's new game. The main thread sees the channel still
+// reading (nSectorsToRead, +4), the streaming thread then finishes it and, the channel not yet locked (bLocked, +0xD), signals no one;
+// the main thread locks it and waits for that signal forever. In place of the wait's `call [WaitForSingleObject]` (ebx: the channel):
+// wait in short steps while the channel reads; once it is done unsignalled, let the streaming thread finish its round (bReading, +0xE,
+// it clears after its signal) and take any signal it gave late, so the next wait is not let through early.
+extern "C" DWORD __cdecl
+CdWait(HANDLE done, BYTE *ch)
+{
+	for(;;) {
+		if(*(volatile int *)(ch + 4) == 0) {
+			for(int i = 0; i < 200 && *(volatile BYTE *)(ch + 0xE); i++) Sleep(0);
+			WaitForSingleObject(done, 0);
+			return WAIT_OBJECT_0;
+		}
+		DWORD r = WaitForSingleObject(done, 10);
+		if(r != WAIT_TIMEOUT) return r;
+	}
+}
+extern "C" __declspec(naked) void
+CdWaitThunk(void)
+{
+	__asm {
+		push ebx
+		push dword ptr [esp + 8]
+		call CdWait
+		add esp, 8
+		ret 8
+	}
+}
+static void
+CdFix(uintptr_t at, uintptr_t slot)
+{
+	BYTE *b = (BYTE *)at;
+	if(b[0] != 0xFF || b[1] != 0x15 || *(uintptr_t *)(b + 2) != slot || b[-3] != 0x6A || b[-2] != 0xFF || b[-1] != 0x50) {
+		Log("cdstream: the exe is not the original's at %08x (another mod): its wait left as it is", (unsigned)at);
+		return;
+	}
+	DWORD prot;
+	VirtualProtect(b, 6, PAGE_EXECUTE_READWRITE, &prot);
+	b[0] = 0xE8;
+	*(int *)(b + 1) = (int)((uintptr_t)CdWaitThunk - at - 5);
+	b[5] = 0x90;
+	VirtualProtect(b, 6, prot, &prot);
+	FlushInstructionCache(GetCurrentProcess(), b, 6);
+	Log("cdstream: CdStreamSync's wait made safe (the game's own hang on loads)");
+}
+
+// The game's radio level (0..1) without its slider: down when it ducks for speech, back up in steps after
+static float
+Duck(float level, float target)
+{
+	static int hold;
+	if(target < level) { hold = 20; level -= 0.1f; return level < target ? target : level; }
+	if(hold > 0) { hold--; return level; }
+	level += 0.04f;
+	return level > target ? target : level;
+}
+
+// A new game, a load, a quit to the menu: the game's clock jumps. Our station and its vehicle are the old game's (a vehicle at the
+// same address in the new one is not it).
+static bool
+NewGame(DWORD ms)
+{
+	static DWORD last;
+	bool jump = last && (ms < last || ms - last > 5000);
+	last = ms;
+	return jump;
+}
 static void
 Call(uintptr_t at, const void *to)
 {
@@ -152,7 +221,9 @@ enum : uintptr_t {
 	ADDR_MusicManager = 0x8F3964,	// cMusicManager: +2 music mode (1 game), +3 next track
 	ADDR_SampleManager = 0x7341E0,	// cSampleManager: +1 music volume, +3 music fade (0..127)
 	ADDR_NumRetunePresses = 0x650B80,
-	ADDR_UserPause = 0x95CD7C, ADDR_CodePause = 0x95CDB1,	// CTimer
+	ADDR_UserPause = 0x95CD7C, ADDR_CodePause = 0x95CDB1, ADDR_TimeMs = 0x885B48,	// CTimer
+	ADDR_MissionAudioPlaying = 0x885AAD,	// AudioManager's mission audio's play status (1 playing): the music ducks to 25 %
+	SITE_CdWait = 0x40604A, SLOT_WaitForSingleObject = 0x61D418,	// CdStreamSync's wait
 	FN_FindPlayerVehicle = 0x4A10C0,
 	FN_IsMP3RadioChannelAvailable = 0x566490,	// cSampleManager
 	FN_IsStreamPlaying = 0x568290, FN_StopStreamedFile = 0x5680E0,	// cSampleManager(stream)
@@ -286,13 +357,16 @@ ServiceHook(void *mm, void *)
 	realService(mm);
 	DWORD now = GetTickCount();
 	if(Presses() > before) lastPressAt = now ? now : 1;
+	if(NewGame(*(DWORD *)ADDR_TimeMs)) { netSel = -1; netVeh = nullptr; }
 	BYTE *v = PlayerVehicle();
 	if(netSel >= 0 && v && v != netVeh) netSel = -1;	// another vehicle: its own station
 	BYTE *m = (BYTE *)mm, *sm = (BYTE *)ADDR_SampleManager;
 	bool on = m[0] && !m[1] && m[2] == 1 && !*(BYTE *)ADDR_UserPause && !*(BYTE *)ADDR_CodePause && NetActive();
 	int sel = on ? netSel : -1;
 	if(sel >= 0 && sel != urlOf && lastPressAt && now - lastPressAt < HOLD_MS) sel = -1;	// still tapping through
-	RadioOutput(sel, sm[1] * sm[3] * 1000 / (127 * 127));
+	static float duck = 1;
+	duck = Duck(duck, *(BYTE *)ADDR_MissionAudioPlaying == 1 ? 0.25f : 1.0f);
+	RadioOutput(sel, (int)(sm[1] * sm[3] * 1000 / (127 * 127) * duck));
 }
 }
 
@@ -301,6 +375,7 @@ void
 RadioInitIII(void)
 {
 	using namespace iii;
+	CdFix(SITE_CdWait, SLOT_WaitForSingleObject);
 	if(!stationCount) return;
 	const uintptr_t sites[] = { SITE_Service, SITE_GetNextCarTuning, SITE_ServiceAmbience, SITE_DisplayRadioStationName,
 		SITE_ChangeStationJustDown, SITE_UpdateMouse, SITE_UpdatePad };
@@ -350,7 +425,9 @@ enum : uintptr_t {
 	ADDR_DMAudio = 0xA10B8A,
 	ADDR_AudioManager = 0x78D718,
 	ADDR_NumRetunePresses = 0x783998, ADDR_RetuneDelay = 0x78399C,	// gNumRetunePresses, gRetuneCounter
-	ADDR_UserPause = 0xA10B36, ADDR_CodePause = 0xA10B76,	// CTimer
+	ADDR_UserPause = 0xA10B36, ADDR_CodePause = 0xA10B76, ADDR_TimeMs = 0x974B2C,	// CTimer
+	FN_ShouldDuckMissionAudio = 0x5DAE90,	// cAudioManager (slot): mission speech in it (the music ducks to 25 %)
+	SITE_CdWait = 0x40840A, SLOT_WaitForSingleObject = 0x6F23EC,	// CdStreamSync's wait
 	ADDR_WideScreen = 0x7E46F5, ADDR_ReplayMode = 0xA10AF6,	// TheCamera.m_WideScreenOn, CReplay::Mode (1: playing back)
 	FN_FindPlayerVehicle = 0x4BC1E0, FN_FindPlayerPed = 0x4BC120,
 	FN_FindVehicleOfPlayer = 0x5F5A60,	// cAudioManager
@@ -373,7 +450,8 @@ enum : uintptr_t {
 	SITE_DisplayRadioStationName = 0x4A64B9,	// in the HUD's drawing
 	SITE_UpdateMouse = 0x4AB6CA, SITE_UpdatePad = 0x4AB714,	// in CPad::UpdatePads, pad 0's
 };
-enum { OFF = 10, AMBSIL = 22, POLICE = 23, TAXI = 24, vehStation = 0x23C, mmTrack = 0x3984, mmMode = 0x398D };
+enum { OFF = 10, AMBSIL = 22, POLICE = 23, TAXI = 24, vehStation = 0x23C, mmTrack = 0x3984, mmMode = 0x398D,
+	mmAnnouncing = 0xC };	// cMusicManager: an announcement (the bridges, ...) in place of the radio
 
 typedef void (__thiscall *VoidFn)(void *);
 typedef unsigned (__thiscall *TuneFn)(void *);
@@ -490,13 +568,22 @@ ServiceHook(void *mm, void *)
 	realService(mm);
 	DWORD now = GetTickCount();
 	if(Presses() > before) lastPressAt = now ? now : 1;
+	if(NewGame(*(DWORD *)ADDR_TimeMs)) { netSel = -1; netVeh = nullptr; }
 	BYTE *v = PlayerVehicle();
 	if(netSel >= 0 && v && v != netVeh) netSel = -1;
 	BYTE *m = (BYTE *)mm, *sm = (BYTE *)ADDR_SampleManager;
 	bool on = m[0] && !m[1] && m[mmMode] == 1 && !*(BYTE *)ADDR_UserPause && !*(BYTE *)ADDR_CodePause && NetActive();
 	int sel = on ? netSel : -1;
 	if(sel >= 0 && sel != urlOf && lastPressAt && now - lastPressAt < HOLD_MS) sel = -1;
-	RadioOutput(sel, sm[1] * sm[4] * 1000 / (127 * 127));
+	// the game's ducking: none during an announcement (it plays in the radio's place), 25 % under mission speech
+	float target = 1;
+	void *am = (void *)ADDR_AudioManager;
+	typedef bool (__thiscall *DuckFn)(void *, int);
+	if(m[mmAnnouncing]) target = 0;
+	else if(*(BYTE *)am && (((DuckFn)FN_ShouldDuckMissionAudio)(am, 0) || ((DuckFn)FN_ShouldDuckMissionAudio)(am, 1))) target = 0.25f;
+	static float duck = 1;
+	duck = Duck(duck, target);
+	RadioOutput(sel, (int)(sm[1] * sm[4] * 1000 / (127 * 127) * duck));
 }
 }
 
@@ -516,6 +603,7 @@ void
 RadioInitVC(void)
 {
 	using namespace vc;
+	CdFix(SITE_CdWait, SLOT_WaitForSingleObject);
 	if(!stationCount) return;
 	const uintptr_t sites[] = { SITE_Service, SITE_ChangeStationJustDown, SITE_RetuneIsMP3, SITE_GetNextCarTuning, SITE_Ambience,
 		SITE_DisplayRadioStationName, SITE_UpdateMouse, SITE_UpdatePad };

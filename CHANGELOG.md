@@ -5,6 +5,8 @@ Changes not yet in a release wait under Unreleased.
 
 ## Unreleased
 
+- Vice City and GTA III: fixed a hang when starting a new game or loading (the game's own streaming race, more likely with the music helper running). Starting a new game, loading or quitting to the menu now also turns the internet station off instead of carrying it into the new game.
+- Vice City and GTA III: internet stations duck like the game's radio: down to a quarter under mission speech and phone calls, silent while an announcement (the bridges) plays, then back up.
 - Vice City: the same internet radio, station selector and Audio Setup row as GTA III. The internet stations come after the MP3 player.
 - GTA III: internet radio. Stations listed in `scripts\musictrack-radio.txt` (`Name | URL`, one per line) come after the game's own stations when you change the station in a car, and play on the music track at the game's music volume. Ships with 14 Finnish stations. MP3 streams only.
 - GTA III: hold the radio key in a car to open a station selector with every station; pick one with the mouse and let go of the key. A tap still goes to the next station.
