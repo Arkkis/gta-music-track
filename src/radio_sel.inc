@@ -2,6 +2,18 @@
 // (ADDR_*, FN_*: CFont, CSprite2d::DrawRect, CText::Get, RsGlobal's screen size, CPad::GetPad and NewMouseControllerState, the mouse's
 // invert flags, gNumRetunePresses' delay), pad 0's offsets (PAD_MODE, PAD_JOY), ControlsOff(pad), OFF, vehStation, netSel, Presses(),
 // PlayerVehicle(), Mp3(), NetActive() and SelAllowed(mm).
+// A game whose font, dial or radio keys differ defines SEL_OWN_FONT (GameText, FontScale, FontColor, FontPrint, FontSetup, FontCentre),
+// SEL_OWN_DIAL (DialLast, DialTotal, DialName, DialAt) or SEL_OWN_KEYS (KeyHeld, Pick, SelPadRadio, SelPadKeep; no ChangeStationHook)
+// before it, and SEL_MOUSE_X/Y/SIZE (NewMouseControllerState's layout) and SEL_DPAD_VERTICAL 0 (the d-pad's up and down are the
+// radio keys) where they differ from III's.
+#ifndef SEL_MOUSE_X
+#define SEL_MOUSE_X 8
+#define SEL_MOUSE_Y 12
+#define SEL_MOUSE_SIZE 16
+#endif
+#ifndef SEL_DPAD_VERTICAL
+#define SEL_DPAD_VERTICAL 1
+#endif
 // ---- the station selector: the radio key held (in a vehicle with a radio) shows every station; the mouse picks one, releasing the key
 // (or the left button) tunes to it, the right button cancels. A tap of the key is still the next station. The mouse is the
 // selector's while it is open: the game gets none of it.
@@ -20,6 +32,7 @@ static float mouseDx, mouseDy;
 
 struct Rgba { BYTE r, g, b, a; };
 struct Rect { float left, bottom, right, top; };	// CRect
+#ifndef SEL_OWN_FONT
 static wchar_t *GameText(const char *key) { return ((wchar_t *(__thiscall *)(void *, const char *))FN_CText_Get)((void *)ADDR_TheText, key); }
 static void FontScale(float x, float y) { ((void (__cdecl *)(float, float))FN_Font_SetScale)(x, y); }
 static void
@@ -30,6 +43,17 @@ FontColor(BYTE r, BYTE g, BYTE b, int a)
 }
 static void FontPrint(float x, float y, const wchar_t *t) { ((void (__cdecl *)(float, float, const wchar_t *))FN_Font_PrintString)(x, y, t); }
 static void
+FontSetup(void)
+{
+	((void (__cdecl *)(void))FN_Font_SetJustifyOff)();
+	((void (__cdecl *)(void))FN_Font_SetBackgroundOff)();
+	((void (__cdecl *)(void))FN_Font_SetPropOn)();
+	((void (__cdecl *)(short))FN_Font_SetFontStyle)(2);
+	((void (__cdecl *)(void))FN_Font_SetCentreOn)();
+}
+static void FontCentre(float w) { ((void (__cdecl *)(float))FN_Font_SetCentreSize)(w); }
+#endif
+static void
 Fill(float l, float t, float r, float b, BYTE cr, BYTE cg, BYTE cb, BYTE ca)
 {
 	Rect rc = { l, b, r, t };
@@ -37,6 +61,7 @@ Fill(float l, float t, float r, float b, BYTE cr, BYTE cg, BYTE cb, BYTE ca)
 	((void (__cdecl *)(Rect *, Rgba *))FN_DrawRect)(&rc, &c);
 }
 
+#ifndef SEL_OWN_DIAL
 // the dial: the game's stations 0..last, ours, radio off
 static int DialLast(void) { return Mp3() ? 9 : 8; }
 static int DialTotal(void) { return DialLast() + 1 + RadioCount() + 1; }
@@ -63,6 +88,7 @@ DialAt(BYTE *v)
 	BYTE s = v[vehStation];
 	return s <= last ? s : s == OFF ? DialTotal() - 1 : -1;
 }
+#endif
 
 // The layout, in 640x448 units: the game's stations and radio off in the first column, ours in columns of ROWS beside it under an
 // INTERNET heading, all in a dark panel centred on the screen.
@@ -148,12 +174,8 @@ DrawSelector(void)
 		Fill((l.left + col * l.colW + 4) * sx, (l.top + 26 + row * l.rowH) * sy, (l.left + (col + 1) * l.colW - 4) * sx,
 			(l.top + 26 + (row + 1) * l.rowH) * sy, 0x93, 0xC4, 0xD3, 70);
 	}
-	((void (__cdecl *)(void))FN_Font_SetJustifyOff)();
-	((void (__cdecl *)(void))FN_Font_SetBackgroundOff)();
-	((void (__cdecl *)(void))FN_Font_SetPropOn)();
-	((void (__cdecl *)(short))FN_Font_SetFontStyle)(2);
-	((void (__cdecl *)(void))FN_Font_SetCentreOn)();
-	((void (__cdecl *)(float))FN_Font_SetCentreSize)((l.colW - 8) * sx);
+	FontSetup();
+	FontCentre((l.colW - 8) * sx);
 	FontScale(0.45f * sx, 0.8f * sy);
 	FontColor(0xE1, 0xB8, 0x5C, 255);
 	FontPrint((l.left + 0.5f * l.colW) * sx, (l.top + 7) * sy, L"RADIO");
@@ -172,7 +194,7 @@ DrawSelector(void)
 		swprintf(hint, 64, L"%d/%d", selHi + 1, total);
 		FontScale(0.35f * sx, 0.6f * sy);
 		FontColor(0x93, 0xC4, 0xD3, 160);
-		((void (__cdecl *)(float))FN_Font_SetCentreSize)(l.width * sx);
+		FontCentre(l.width * sx);
 		FontPrint(320 * sx, (l.top + l.height - 14) * sy, hint);
 	}
 	((void (__cdecl *)(void))FN_Font_DrawFonts)();
@@ -187,6 +209,7 @@ DrawSelector(void)
 		}
 }
 
+#ifndef SEL_OWN_KEYS
 // the radio key held on pad 0, by its mode as CPad::ChangeStationJustDown reads it
 static bool
 KeyHeld(void)
@@ -208,6 +231,7 @@ Pick(int to)
 	*(int *)ADDR_RetuneDelay = 1;
 	lastPressAt = 0;	// ours start at once
 }
+#endif
 
 // a frame of the selector, before the music's: the key, the mouse
 static void
@@ -266,6 +290,7 @@ SelFrame(void *mm)
 	padUsed = false;
 }
 
+#ifndef SEL_OWN_KEYS
 // CPad::ChangeStationJustDown for the music: only the taps SelFrame saw
 static bool __fastcall
 ChangeStationHook(void *, void *)
@@ -274,6 +299,23 @@ ChangeStationHook(void *, void *)
 	tapPending = false;
 	return tap;
 }
+
+// the controller's radio button down (from its own state, PCTempJoyState), and kept in NewState while the selector clears it
+static bool
+SelPadRadio(BYTE *pad, const short *joy)
+{
+	static const int offs[4] = { 0x08, 0x24, 0x1A, 0x22 };
+	WORD mode = *(WORD *)(pad + PAD_MODE);
+	return mode < 4 && joy[offs[mode] / 2] != 0;
+}
+static void
+SelPadKeep(BYTE *pad, short *ns, const short *was)
+{
+	static const int offs[4] = { 0x08, 0x24, 0x1A, 0x22 };
+	WORD mode = *(WORD *)(pad + PAD_MODE);
+	if(mode < 4) ns[offs[mode] / 2] = was[offs[mode] / 2];
+}
+#endif
 
 // pad 0's mouse, read: while the selector is open it is the selector's, cleared before the game reads it
 static VoidFn realUpdateMouse;
@@ -286,9 +328,9 @@ UpdateMouseHook(void *pad, void *)
 	memcpy(mouseBtn, ms, sizeof(mouseBtn));
 	// UpdateMouse flips the mouse's raw counts by the game's MousePointerStateHelper (outside the menu): back to the screen's way
 	bool menu = *(BYTE *)ADDR_MouseMenu != 0;
-	mouseDx += *(float *)(ms + 8) * (!menu && *(BYTE *)ADDR_MouseInvertX ? -1 : 1);
-	mouseDy += *(float *)(ms + 12) * (!menu && *(BYTE *)ADDR_MouseInvertY ? -1 : 1);
-	memset(ms, 0, 16);
+	mouseDx += *(float *)(ms + SEL_MOUSE_X) * (!menu && *(BYTE *)ADDR_MouseInvertX ? -1 : 1);
+	mouseDy += *(float *)(ms + SEL_MOUSE_Y) * (!menu && *(BYTE *)ADDR_MouseInvertY ? -1 : 1);
+	memset(ms, 0, SEL_MOUSE_SIZE);
 }
 
 // pad 0 updated from the keyboard and the controller: read for the selector, and while it is open from the controller, cleared but for
@@ -299,27 +341,30 @@ enum { PS_LX = 0, PS_LY = 1, PS_UP = 8, PS_DOWN = 9, PS_LEFT = 10, PS_RIGHT = 11
 static void __fastcall
 UpdatePadHook(void *pad, void *, int n)
 {
-	static const int offs[4] = { 0x08, 0x24, 0x1A, 0x22 };
 	BYTE *p = (BYTE *)pad;
 	short joy[21];	// PCTempJoyState, which CPad::Update clears once it has read it
 	memcpy(joy, p + PAD_JOY, sizeof(joy));
 	realUpdatePad(pad, n);
 	short *ns = (short *)p;	// NewState
-	WORD mode = *(WORD *)(p + PAD_MODE);
-	padNow.up = ns[PS_UP] || ns[PS_LY] < -64;
-	padNow.down = ns[PS_DOWN] || ns[PS_LY] > 64;
+	padNow.up = (SEL_DPAD_VERTICAL && ns[PS_UP]) || ns[PS_LY] < -64;
+	padNow.down = (SEL_DPAD_VERTICAL && ns[PS_DOWN]) || ns[PS_LY] > 64;
 	padNow.left = ns[PS_LEFT] || ns[PS_LX] < -64;
 	padNow.right = ns[PS_RIGHT] || ns[PS_LX] > 64;
 	padNow.accept = ns[PS_CROSS] != 0;
 	padNow.back = ns[PS_TRIANGLE] != 0;
-	padRadio = mode < 4 && joy[offs[mode] / 2] != 0;
+	padRadio = SelPadRadio(p, joy);
 	if(joy[PS_UP] || joy[PS_DOWN] || joy[PS_LEFT] || joy[PS_RIGHT] || joy[PS_CROSS] || joy[PS_TRIANGLE] || joy[PS_LX] < -64 ||
 		joy[PS_LX] > 64 || joy[PS_LY] < -64 || joy[PS_LY] > 64)
 		padUsed = true;
 	if(selOpen && padMode) {
-		short radio = mode < 4 ? ns[offs[mode] / 2] : 0;
-		memset(ns, 0, 0x2A);
-		if(mode < 4) ns[offs[mode] / 2] = radio;
+		short was[21];
+		memcpy(was, ns, sizeof(was));
+		memset(ns, 0, sizeof(was));
+		SelPadKeep(p, ns, was);
 	}
 }
+#undef SEL_MOUSE_X
+#undef SEL_MOUSE_Y
+#undef SEL_MOUSE_SIZE
+#undef SEL_DPAD_VERTICAL
 
