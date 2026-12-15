@@ -14,7 +14,7 @@ mkdir -p "$root/$out"; cd "$root/$out"
 clang-cl --target=i686-pc-windows-msvc /nologo /O2 /Oy- /MT /EHsc /W3 /GS- -fuse-ld=lld "${inc[@]}" /std:c++17 /D_CRT_SECURE_NO_WARNINGS "${defs[@]}" \
 	/LD "$root"/src/*.cpp /Fe:musictrack.asi /link "${lib[@]}" winmm.lib dsound.lib shell32.lib /nologo
 llvm-rc -no-preprocess -fo gtamusic.res "$(realpath --relative-to=. "$root/helper/gtamusic.rc")"	# relative: llvm-rc takes /data... for a flag
-clang-cl --target=i686-pc-windows-msvc /arch:SSE2 /nologo /O2 /MT /EHsc /W3 /GS- -fuse-ld=lld "${inc[@]}" /std:c++17 /D_CRT_SECURE_NO_WARNINGS \
+clang-cl --target=i686-pc-windows-msvc /arch:SSE2 -msse2 /nologo /O2 /MT /EHsc /W3 /GS- -fuse-ld=lld "${inc[@]}" /std:c++17 /D_CRT_SECURE_NO_WARNINGS \
 	"$root"/helper/*.cpp gtamusic.res /Fe:GTAMusic.exe /link "${lib[@]}" winmm.lib user32.lib winhttp.lib /subsystem:windows /nologo
 cp "$root/musictrack-radio.txt" .
 rm -f -- *.obj *.res musictrack.lib musictrack.exp
