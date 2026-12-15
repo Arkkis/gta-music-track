@@ -1,5 +1,5 @@
 #!/bin/bash
-# tools/package.sh -- dist/GTA-MusicTrack-<VERSION>.zip, the player's release: scripts/musictrack.asi and scripts/GTAMusic.exe
+# tools/package.sh -- dist/GTA-MusicTrack-<VERSION>.zip, the player's release: scripts/musictrack.asi, scripts/GTAMusic.exe
 # from the release build (tools/build.sh release), README.txt, LICENSE.txt and CHANGELOG.txt (plain text, CRLF).
 # Refuses while CHANGELOG.md has entries under "## Unreleased" or no "## <VERSION>" section, as gta-coop-core's package.sh does.
 # PACKAGE_DRAFT=1: packages anyway, as GTA-MusicTrack-<VERSION>-draft.zip.
@@ -21,6 +21,7 @@ if [ ! -f "$asi" ] || [ -n "$(find src helper tools/build.sh VERSION -newer "$as
 stage=$(mktemp -d); trap 'rm -rf -- "$stage"' EXIT
 mkdir "$stage/scripts"
 cp build-release/musictrack.asi build-release/GTAMusic.exe "$stage/scripts/"
+sed 's/$/\r/' musictrack-radio.txt > "$stage/scripts/musictrack-radio.txt"
 # plain text, CRLF: markdown marks stripped, links as "text (url)"
 plain() {
 	python3 - "$1" <<'PY'
@@ -46,7 +47,7 @@ python3 - "$stage" "$zip" <<'PY'
 import os, sys, zipfile
 stage, out = sys.argv[1:3]
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-	for rel in ["scripts/musictrack.asi", "scripts/GTAMusic.exe", "README.txt", "LICENSE.txt", "CHANGELOG.txt"]:
+	for rel in ["scripts/musictrack.asi", "scripts/GTAMusic.exe", "scripts/musictrack-radio.txt", "README.txt", "LICENSE.txt", "CHANGELOG.txt"]:
 		zi = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
 		zi.compress_type = zipfile.ZIP_DEFLATED
 		zi.external_attr = 0o644 << 16

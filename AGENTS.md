@@ -14,10 +14,13 @@ owner's hand test. San Andreas 1.0 US done and sanity-checked under Wine, waitin
 | `src/fakeds.cpp` | A fake DirectSound device: the music driver's output, handed to the helper through `src/ring.h` |
 | `src/menu.cpp` | The two rows on the game's Audio Setup page (III 1.0 only) |
 | `src/sa.cpp` | San Andreas: wraps the music streaming buffer, its pump thread and its two menu rows |
+| `src/radio.cpp` | Internet radio: reads `musictrack-radio.txt`, the III 1.0 station hooks, tells the helper what to play (ring.h `net`) |
 | `src/ring.h` | The shared memory between the ASI and the helper |
 | `helper/gtamusic.cpp` | `build/GTAMusic.exe`: plays the music on the default output |
+| `helper/netradio.cpp`, `helper/minimp3.h` | The helper's internet radio: WinHTTP reader + minimp3 (CC0, lieff/minimp3 eeac2cf) decoder thread, waveOut player thread |
+| `musictrack-radio.txt` | The shipped station list (`Name \| URL`), copied into `build*/` and the zip's `scripts/` |
 | `tools/build.sh [release]` | 32-bit MSVC-ABI build with clang-cl against `/opt/msvc`, as in gta-coop-core. `release`: into `build-release/` with `/DMUSICTRACK_RELEASE` (the `TestEnv` macro reads no `MUSICTRACK_TEST_*` switch); both log `VERSION` in the "loaded in" line |
-| `tools/package.sh` | `dist/GTA-MusicTrack-<VERSION>.zip` (scripts/ both exes, README.txt, CHANGELOG.txt); refuses while CHANGELOG.md has Unreleased entries or no `## <VERSION>`, `PACKAGE_DRAFT=1` for a -draft zip |
+| `tools/package.sh` | `dist/GTA-MusicTrack-<VERSION>.zip` (scripts/ both exes and musictrack-radio.txt, README.txt, CHANGELOG.txt); refuses while CHANGELOG.md has Unreleased entries or no `## <VERSION>`, `PACKAGE_DRAFT=1` for a -draft zip |
 | `.github/workflows/build.yml` | CI as the co-op plugins': clang/lld/llvm-rc 19 + xwin 0.10.0; a push to the default branch releases v<VERSION> (or a -dev prerelease) |
 | `tools/run.sh iii [-t s] [VAR=val…]` | Runs the 1.0 exe under Wine on Xvfb :96, with sound, in `sandbox/iii/` (own prefix and Documents, copied data; the Steam install is never written). Options in the script's header |
 | `iii/game.env`, `iii/local.env` | The game's run settings; untracked `STEAM=`, `EXE=` paths |
@@ -67,12 +70,12 @@ driver crashed mss32. Both drivers must be DirectSound, hence the creation handl
 
 ## Menu and settings (III 1.0, exe entry 0x1c1e70)
 
-- Rows "MUSIC ON OWN TRACK" and "CUTSCENES ON MUSIC TRACK" are inserted at rows 6-7 of page 5 (Audio Setup) in the page
+- Rows "MUSIC ON OWN TRACK" and "CUTSCENES ON MUSIC TRACK" (and "INTERNET RADIO", page 25, see above) are inserted at rows 6-7 of page 5 (Audio Setup) in the page
   table 0x611930, as CHANGEMENU rows to pages 22/23 (unused PS2 pages; the coop mods use 19-21 and 28-33).
 - The call sites of the menu's Process (0x48C8A4, 0x48E721) are hooked; when the screen became 22/23 the option toggles,
   the screen goes back to 5 on the same row, and the settings save. Labels come from a `CText::Get` hook (0x52C5A0) that
   chains with another hook already there.
-- Settings: `<Documents>\GTA3 User Files\musictrack.set`, `separate=1`, `cutscenes=0` by default. A change applies to the
+- Settings: `<Documents>\GTA3 User Files\musictrack.set`, `separate=1`, `cutscenes=0`, `radio=1` by default. A change applies to the
   next music stream that opens (next station, track or cutscene).
 
 ## Menu and settings (Vice City 1.0, exe entry 0x267bf0)
@@ -88,6 +91,32 @@ driver crashed mss32. Both drivers must be DirectSound, hence the creation handl
   HOTEL, MP3 player files (outside AUDIO). Not music: street ambiences, POLICE, TAXI, bridge BCLOSED/BOPEN, mission WAVs.
   Other `AUDIO\*.MP3` are cutscenes. At start VC probes every stream as `Z:AUDIO\<name>` (its "CD"), so `:` counts as a
   folder separator.
+
+## Internet radio (III 1.0 done; VC and SA not yet)
+
+- `scripts\musictrack-radio.txt`: `Name | URL` per line, `#` comments, UTF-8 (BOM skipped). Loaded in DllMain (`RadioLoad`);
+  names shown upper case, accented letters folded to ASCII (III's font).
+- The ASI never touches the network: each frame `RadioOutput(sel, volume)` writes ring.h `net` (url+`seq` on change, `play`,
+  `volume` 0..1000, `beat` = GetTickCount). The helper mutes when `beat` is over 1 s old; it reports `state` (NETSTATE_*),
+  which the ASI logs as `radio: helper: …` in musictrack.log. The helper logs net events to `GTAMusic.log` always.
+- Helper: reader keeps ≤3 s decoded ahead while playing, only 0.5 s while not (pause, on foot), hangs up after 15 s unused,
+  retries 2→15 s backoff, 60 s on not-MP3 (content type aac/mp4/ogg/mpegurl/… or 128 KB without an MP3 frame). Player: own
+  waveOut at the stream's rate, 5×60 ms buffers, 0.5 s prebuffer, 80 ms gain ramps, closes 1 s after stop. UA `GTAMusic/1.0`
+  (Bauer accepts it).
+- III hooks (E8 call sites, checked for E8 before patching; only installed when the menu's CText::Get hook is in, from
+  `MenuInitIII`): cMusicManager::Service 0x57D440 at 0x57A2FA; GetNextCarTuning 0x57E5A0 at 0x57D899 (presses run one at a
+  time: past the game's last station → our 0..n-1 → radio off); ServiceAmbience 0x57DCB0 at 0x57DC95 (no city ambience while
+  ours plays; the game's own stream is stopped); DisplayRadioStationName 0x57E6D0 at 0x48E400 (fakes +3 = 0 with presses 0
+  and the CText hook returns our name for `FEA_FM0`; it resets its 60-frame timer on a new text pointer, so each station has
+  its own buffer).
+- While ours plays the vehicle's station (+0x229) is radio off (11); `netSel`/`netVeh` remember which station in which car.
+  Volume = music volume [0x7341E1] × fade [0x7341E3] / 127². Paused (0x95CD7C, 0x95CDB1) or menu mode ≠ 1: play = 0.
+- Menu row `MT_NET` "INTERNET RADIO: ON/OFF" at row 8 of page 5, CHANGEMENU to page 25 (FES_NOC, PS2 only; page 16 is left
+  by Process on a timer, 24 is the save page). Setting `radio=1` in musictrack.set.
+- The III Audio Setup station picker (logos) does not list them.
+- Finnish MP3 streams: Bauer's need `stream-redirect.bauermedia.fi/<dir>/<id>_128.mp3?aw_0_1st.bauer_loggedin=false&aw_0_1st.playerid=BMUK_tunein`
+  (without playerid: 404; streaming.radioplay.fi / sharp-stream direct give the same fallback loop for every station); an
+  ad preroll plays on each connect. YLE (AAC/HLS) and Nelonen (HLS AAC) have no MP3.
 
 ## Test switches (the 1.0 exes)
 

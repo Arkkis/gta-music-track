@@ -22,7 +22,9 @@
 
 void Log(const char *fmt, ...);
 void SaveSettings(void);
-extern int optSeparate, optCutscenes;
+extern int optSeparate, optCutscenes, optRadio;
+wchar_t *RadioText(const char *key);
+void RadioInitIII(void);
 
 // a function's entry: a jump to its first `len` bytes, copied, and on; or, if another mod's hook is already there (a jump), to that
 static void *
@@ -43,7 +45,8 @@ static TextGetFn textGet;
 static wchar_t *__fastcall
 TextGetHook(void *text, void *, const char *key)
 {
-	static wchar_t label[2][40];	// the menu keeps the returned text for the frame
+	static wchar_t label[3][40];	// the menu keeps the returned text for the frame
+	if(wchar_t *name = RadioText(key)) return name;
 	if(key && !strcmp(key, "MT_SEP")) {
 		wcscpy(label[0], optSeparate ? L"MUSIC ON OWN TRACK: ON" : L"MUSIC ON OWN TRACK: OFF");
 		return label[0];
@@ -51,6 +54,10 @@ TextGetHook(void *text, void *, const char *key)
 	if(key && !strcmp(key, "MT_CUT")) {
 		wcscpy(label[1], optCutscenes ? L"CUTSCENES ON MUSIC TRACK: ON" : L"CUTSCENES ON MUSIC TRACK: OFF");
 		return label[1];
+	}
+	if(key && !strcmp(key, "MT_NET")) {
+		wcscpy(label[2], optRadio ? L"INTERNET RADIO: ON" : L"INTERNET RADIO: OFF");
+		return label[2];
 	}
 	return textGet(text, key);
 }
@@ -66,7 +73,7 @@ enum : uintptr_t {
 };
 struct MenuRow { int action; char name[8]; int slot, target; };
 struct MenuPage { char name[8]; int shown, prev[2], parent[2]; MenuRow row[18]; };
-enum { pageAudio = 5, pageSeparate = 22, pageCutscenes = 23, rowAt = 6, actChange = 2 };	// 22, 23: the PS2's save failed pages
+enum { pageAudio = 5, pageSeparate = 22, pageCutscenes = 23, pageRadio = 25, rowAt = 6, actChange = 2 };	// 22, 23, 25: PS2 memory card pages
 
 static int &Screen(void) { return *(int *)(ADDR_FrontEndMenuManager + 0x548); }
 static int &Option(void) { return *(int *)(ADDR_FrontEndMenuManager + 0x54C); }
@@ -77,10 +84,10 @@ static void
 AfterProcess(void)
 {
 	int &screen = Screen();
-	if(screen != pageSeparate && screen != pageCutscenes) return;
-	int *opt = screen == pageSeparate ? &optSeparate : &optCutscenes;
+	if(screen != pageSeparate && screen != pageCutscenes && screen != pageRadio) return;
+	int *opt = screen == pageSeparate ? &optSeparate : screen == pageCutscenes ? &optCutscenes : &optRadio;
 	*opt = !*opt;
-	Option() = screen == pageSeparate ? rowAt : rowAt + 1;
+	Option() = screen == pageSeparate ? rowAt : screen == pageCutscenes ? rowAt + 1 : rowAt + 2;
 	screen = pageAudio;
 	SaveSettings();
 }
@@ -110,7 +117,8 @@ MenuInitIII(void)
 	static const BYTE textGetStart[5] = { 0x8B, 0x44, 0x24, 0x04, 0x50 };	// mov eax, [esp+4]; push eax
 	BYTE *tg = (BYTE *)FN_CText_Get;
 	if(strcmp(audio.name, "FET_AUD") || strcmp(audio.row[rowAt].name, "FET_DEF") || strcmp(audio.row[rowAt + 1].name, "FEDS_TB") ||
-		audio.row[16].action || audio.row[17].action || audio.row[16].name[0] || audio.row[17].name[0] ||
+		audio.row[15].action || audio.row[16].action || audio.row[17].action || audio.row[15].name[0] || audio.row[16].name[0] ||
+		audio.row[17].name[0] ||
 		*(BYTE *)SITE_GameProcess != 0xE8 || *(BYTE *)SITE_FrontendIdle != 0xE8 || (tg[0] != 0xE9 && memcmp(tg, textGetStart, 5))) {
 		Log("menu: the exe or its menu table is not the original's (another mod changed it): no menu rows");
 		return;
@@ -124,11 +132,13 @@ MenuInitIII(void)
 
 	DWORD prot;
 	VirtualProtect(&audio, sizeof(audio), PAGE_READWRITE, &prot);
-	memmove(&audio.row[rowAt + 2], &audio.row[rowAt], (16 - rowAt) * sizeof(MenuRow));
+	memmove(&audio.row[rowAt + 3], &audio.row[rowAt], (15 - rowAt) * sizeof(MenuRow));
 	audio.row[rowAt] = { actChange, "MT_SEP", 0, pageSeparate };
 	audio.row[rowAt + 1] = { actChange, "MT_CUT", 0, pageCutscenes };
+	audio.row[rowAt + 2] = { actChange, "MT_NET", 0, pageRadio };
 	VirtualProtect(&audio, sizeof(audio), prot, &prot);
-	Log("menu: two rows on the Audio Setup page");
+	Log("menu: three rows on the Audio Setup page");
+	RadioInitIII();
 }
 
 // test only (musictrack.cpp's MUSICTRACK_TEST_MENU): step 0 opens the Audio Setup page on the first row; with MUSICTRACK_TEST_MENU=2

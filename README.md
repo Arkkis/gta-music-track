@@ -24,7 +24,7 @@ version the mod loads but does nothing.
    [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases) as `dinput8.dll`.
    For San Andreas, Silent's ASI Loader (`vorbisFile.dll`) works too.
 2. Copy the `scripts` folder from this zip into the game folder, so that you have `scripts\musictrack.asi` and
-   `scripts\GTAMusic.exe`. Keep the two files together.
+   `scripts\GTAMusic.exe` (and `scripts\musictrack-radio.txt`). Keep the files together.
 3. On Linux with Steam/Proton and the dinput8.dll loader, set the game's launch options to
    `WINEDLLOVERRIDES="dinput8=n,b" %command%` so Wine loads the loader.
 
@@ -32,13 +32,27 @@ Start the game. GTAMusic starts with it and quits with it; you don't run it your
 
 ## Options
 
-Two rows on the game's Audio Setup page (Options > Audio Setup):
+Rows on the game's Audio Setup page (Options > Audio Setup):
 
 - **Music on own track** (default On): the music plays from GTAMusic. Off: the music plays in the game as usual.
 - **Cutscenes on music track** (default Off): cutscene soundtracks go to GTAMusic too. Their dialogue is in the same
   sound file as their music, so it goes along with it.
 
+- **Internet radio** (default On, GTA III for now): internet radio stations after the game's own stations. Off: only the
+  game's stations.
+
 The game's music volume slider still sets the music's volume.
+
+## Internet radio
+
+In GTA III, changing the station in a car goes on past the game's last station to the stations listed in
+`scripts\musictrack-radio.txt`, then to radio off. GTAMusic plays them, so they land on the music track, at the game's
+music volume. They pause with the game and stop when you leave the car or turn the radio off.
+
+The file ships with Finnish stations. Add your own, one per line, as `Name | URL`: the URL is the stream's own address
+(often in the station's .m3u or .pls playlist, which opens in a text editor). Only MP3 streams play: AAC, Ogg and HLS
+(.m3u8) streams don't, so YLE's and Nelonen Media's stations are not in the list. Bauer Media's stations play an ad when
+they connect. Lines starting with `#` are comments. GTAMusic logs its connections to `scripts\GTAMusic.log`.
 
 ## OBS setup
 
@@ -62,7 +76,7 @@ Windows (10 2004 or newer):
   or `Documents\GTA San Andreas User Files\musictrack.set` (under Proton, inside the game's prefix).
   Delete the file to go back to the defaults.
 - `scripts\musictrack.log` tells what the mod did at the game's start; include it when you report a problem.
-- To uninstall, delete `scripts\musictrack.asi` and `scripts\GTAMusic.exe`.
+- To uninstall, delete `scripts\musictrack.asi`, `scripts\GTAMusic.exe` and `scripts\musictrack-radio.txt`.
 
 ## Licence
 

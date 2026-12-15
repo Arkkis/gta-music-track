@@ -6,6 +6,8 @@
 // that plays is then not a child of the game, so a capture of the game's own process tree does not take the music with it. It ends
 // when the game ends (the game's process handle), and Windows ends it with the game anyway (the plugin's job object).
 //
+// It also plays the internet radio station the game picked (netradio.cpp).
+//
 // It has one window, never activated and kept minimized, titled "GTA Music": OBS lists programs by their windows.
 #include <windows.h>
 #include <mmsystem.h>
@@ -13,6 +15,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../src/ring.h"
+
+void NetRadioStart(MusicRing *ring, FILE **log);
 
 enum { BUFFERS = 4, BUFFER_MS = 15, START_BUFFERS = 2, MAX_MS = 120 };
 
@@ -124,6 +128,7 @@ WinMain(HINSTANCE inst, HINSTANCE, LPSTR args, int)
 		dbg = fopen(p, "w");
 	}
 	DWORD lastLog = 0, writes = 0;
+	NetRadioStart(ring, &dbg);	// the internet radio, on threads of its own
 
 	HANDLE done = CreateEventA(nullptr, FALSE, FALSE, nullptr);
 	HWAVEOUT out = nullptr;

@@ -5,6 +5,9 @@ Changes not yet in a release wait under Unreleased.
 
 ## Unreleased
 
+- GTA III: internet radio. Stations listed in `scripts\musictrack-radio.txt` (`Name | URL`, one per line) come after the game's own stations when you change the station in a car, and play on the music track at the game's music volume. Ships with 14 Finnish stations. MP3 streams only.
+- GTA III: a new Audio Setup row, "Internet radio" (On by default), to hide them.
+
 ## 1.0.0
 
 - GTA III 1.0, Vice City 1.0 and San Andreas 1.0 US: all the game's music (the radio stations, the mission and menu music) plays from a small program of its own, GTAMusic, so OBS can record it on an audio track apart from the rest of the game's sound.

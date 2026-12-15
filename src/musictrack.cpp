@@ -118,6 +118,9 @@ HookAlloc3D(void *lib)
 // the two menu options
 int optSeparate = 1;	// the music on its own track
 int optCutscenes = 0;	// a cutscene's soundtrack too (its dialogue is in the same file, so it goes with it)
+int optRadio = 1;	// the internet stations of musictrack-radio.txt (radio.cpp)
+void RadioLoad(void);
+const char *PluginDir(void) { return pluginDir; }
 
 void
 Log(const char *fmt, ...)
@@ -141,6 +144,7 @@ ReadSettings(void)
 	while(fgets(line, sizeof(line), f)) {
 		if(!strncmp(line, "separate=", 9)) optSeparate = atoi(line + 9) != 0;
 		if(!strncmp(line, "cutscenes=", 10)) optCutscenes = atoi(line + 10) != 0;
+		if(!strncmp(line, "radio=", 6)) optRadio = atoi(line + 6) != 0;
 	}
 	fclose(f);
 }
@@ -150,9 +154,9 @@ SaveSettings(void)
 {
 	FILE *f = fopen(setPath, "w");
 	if(!f) { Log("could not write %s", setPath); return; }
-	fprintf(f, "separate=%d\ncutscenes=%d\n", optSeparate, optCutscenes);
+	fprintf(f, "separate=%d\ncutscenes=%d\nradio=%d\n", optSeparate, optCutscenes, optRadio);
 	fclose(f);
-	Log("settings: music on its own track %d, cutscenes %d", optSeparate, optCutscenes);
+	Log("settings: music on its own track %d, cutscenes %d, internet radio %d", optSeparate, optCutscenes, optRadio);
 }
 
 // Which of the game's streamed files is music, from its path alone (one rule for both games; the names are the files of their stream
@@ -444,8 +448,9 @@ DllMain(HINSTANCE self, DWORD reason, LPVOID)
 	}
 	else snprintf(setPath, sizeof(setPath), "%s\\musictrack.set", pluginDir);
 	ReadSettings();
-	Log("musictrack " MUSICTRACK_VERSION " loaded in %s: music on its own track %d, cutscenes %d (%s)", game ? game->name : "an exe of another version", optSeparate,
-		optCutscenes, setPath);
+	Log("musictrack " MUSICTRACK_VERSION " loaded in %s: music on its own track %d, cutscenes %d, internet radio %d (%s)",
+		game ? game->name : "an exe of another version", optSeparate, optCutscenes, optRadio, setPath);
+	RadioLoad();
 
 	if(game && game->audioInit) {
 		if(!FakeDsInit()) { Log("no shared memory for the helper: nothing to do"); return TRUE; }

@@ -1,0 +1,32 @@
+# musictrack-radio.txt -- internet radio stations for musictrack.asi (beside it, in the scripts folder).
+#
+# They come after the game's own stations when you change the station in a car. While one plays, GTAMusic.exe plays it, so it
+# is on the music track with the game's music, at the game's music volume.
+#
+# One station per line:   Name | URL
+#   Name  what the game shows when you tune to it (letters the game's font lacks are shown plain: Ä as A)
+#   URL   the stream's own address (http:// or https://), not a web page or a playlist (.m3u/.pls): open the playlist in a text
+#         editor and copy the address from it
+# Lines starting with # are comments; blank lines are skipped. Save as UTF-8. Delete or empty the file for no extra stations.
+#
+# MP3 streams only. AAC, Ogg and HLS (.m3u8) streams do not play: that rules out YLE's stations (Radio Suomi, YleX, Yle Puhe,
+# Yle Vega, Radio Pooki) and Nelonen Media's (Suomipop, Radio Rock, Loop, Groove FM, Aito Iskelmä, Easy Hits).
+# Bauer Media's stations (radioplay.fi) play an ad first, each time they connect.
+#
+# The Audio Setup page has INTERNET RADIO: ON/OFF to hide them all.
+
+# Finland
+Radio Nova | https://stream-redirect.bauermedia.fi/radionova/radionova_128.mp3?aw_0_1st.bauer_loggedin=false&aw_0_1st.playerid=BMUK_tunein
+NRJ | https://stream-redirect.bauermedia.fi/nrj/nrj_128.mp3?aw_0_1st.bauer_loggedin=false&aw_0_1st.playerid=BMUK_tunein
+Iskelmä | https://stream-redirect.bauermedia.fi/iskelma/iskelma_128.mp3?aw_0_1st.bauer_loggedin=false&aw_0_1st.playerid=BMUK_tunein
+Radio City | https://stream-redirect.bauermedia.fi/radiocity/radiocity_128.mp3?aw_0_1st.bauer_loggedin=false&aw_0_1st.playerid=BMUK_tunein
+Bassoradio | https://stream-redirect.bauermedia.fi/basso/bassoradio_128.mp3?aw_0_1st.bauer_loggedin=false&aw_0_1st.playerid=BMUK_tunein
+KISS | https://stream-redirect.bauermedia.fi/kiss/kiss_128.mp3?aw_0_1st.bauer_loggedin=false&aw_0_1st.playerid=BMUK_tunein
+Radio SuomiRock | https://stream-redirect.bauermedia.fi/suomirock/suomirock_128.mp3?aw_0_1st.bauer_loggedin=false&aw_0_1st.playerid=BMUK_tunein
+Ysäri | https://stream-redirect.bauermedia.fi/ysari/ysari_128.mp3?aw_0_1st.bauer_loggedin=false&aw_0_1st.playerid=BMUK_tunein
+Kasari | https://stream-redirect.bauermedia.fi/kasari/kasari_128.mp3?aw_0_1st.bauer_loggedin=false&aw_0_1st.playerid=BMUK_tunein
+Radio Nostalgia | https://stream-redirect.bauermedia.fi/nostalgia/nostalgia_128.mp3?aw_0_1st.bauer_loggedin=false&aw_0_1st.playerid=BMUK_tunein
+TOP51 | https://stream-redirect.bauermedia.fi/top51/top51_128.mp3?aw_0_1st.bauer_loggedin=false&aw_0_1st.playerid=BMUK_tunein
+Radio 957 | https://stream-redirect.bauermedia.fi/radio957/radio957_128.mp3?aw_0_1st.bauer_loggedin=false&aw_0_1st.playerid=BMUK_tunein
+Radio Pori | https://stream-redirect.bauermedia.fi/radiopori/radiopori_128.mp3?aw_0_1st.bauer_loggedin=false&aw_0_1st.playerid=BMUK_tunein
+Radio Helsinki | https://stream.radiohelsinki.fi/stream
