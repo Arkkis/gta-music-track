@@ -84,7 +84,8 @@ driver crashed mss32. Both drivers must be DirectSound, hence the creation handl
   "change page" rows (action 4) whose target is page 3 itself. A hook of `CMenuManager::SwitchToNewScreen` (0x4983EF,
   chained like the coop mod's) sees a switch to 3 from row 7/8 on page 3, toggles, saves and stays. `CText::Get` 0x584F30.
 - The radio station picker is drawn at a fixed place under the Radio Station row, so the rows get explicit places
-  (x 40, y 346/369) and Restore Defaults / Back move down (393/416). With 0,0 places they were drawn over the picker.
+  (x 40, y 340/361/382, the third `MT_NET`) and Restore Defaults / Back move down (405/426). With 0,0 places they were drawn
+  over the picker. Rows 9-11 must be empty (checked) for the three to fit.
 - Settings: `<Documents>\GTA Vice City User Files\musictrack.set`.
 - Music (`IsMusic`, names compared without extension: VC's file callback turns `.ADF` into `.mp3` in the name):
   stations WILD FLASH KCHAT FEVER VROCK VCPR ESPANT EMOTION WAVE, MISCOM, FINALE, the music interiors MALIBU STRIP MALLAMB
@@ -92,7 +93,7 @@ driver crashed mss32. Both drivers must be DirectSound, hence the creation handl
   Other `AUDIO\*.MP3` are cutscenes. At start VC probes every stream as `Z:AUDIO\<name>` (its "CD"), so `:` counts as a
   folder separator.
 
-## Internet radio (III 1.0 done; VC and SA not yet)
+## Internet radio (III 1.0 done; VC 1.0 done, waiting for the owner's hand test; SA not yet)
 
 - `scripts\musictrack-radio.txt`: `Name | URL` per line, `#` comments, UTF-8 (BOM skipped). Loaded in DllMain (`RadioLoad`);
   names shown upper case, accented letters folded to ASCII (III's font).
@@ -114,6 +115,18 @@ driver crashed mss32. Both drivers must be DirectSound, hence the creation handl
 - Menu row `MT_NET` "INTERNET RADIO: ON/OFF" at row 8 of page 5, CHANGEMENU to page 25 (FES_NOC, PS2 only; page 16 is left
   by Process on a timer, 24 is the save page). Setting `radio=1` in musictrack.set.
 - The III Audio Setup station picker (logos) does not list them.
+- The selector (hold the radio key) is `src/radio_sel.inc`, included in each game's namespace after it defines the
+  addresses, `Presses`, `PlayerVehicle`, `Mp3`, `NetActive`, `netSel`, `SelAllowed`, `ControlsOff`, `PAD_MODE`, `PAD_JOY`.
+- VC 1.0 (`namespace vc`, `RadioInitVC` from `MenuInitVC`): dial 0..8, 9 MP3 player when `IsMP3RadioChannelAvailable`
+  (0x5F9BB0, ecx 0xA10B8A), ours, radio off (10). cMusicManager 0x980038: +0x3984 frontend track, +0x398D mode (1 game).
+  gNumRetunePresses 0x783998, gRetuneCounter 0x78399C; vehicle station +0x23C. Hooks: Service at 0x5F883A; ChangeStationJustDown
+  at 0x5FB7D6; GetNextCarTuning at 0x5FBCA4 (all the presses at once on our dial); SetUpCorrectAmbienceTrack at 0x5FBCC1
+  (track 22 AMBSIL, silent, while ours plays); DisplayRadioStationName at 0x4A64B9 (fakes the vehicle station with presses
+  pending, presses = 11 so the mod 11 keeps it and the name stays dimmed, or the frontend track with none); UpdateMouse 0x4AB6CA,
+  UpdatePad 0x4AB714. ServiceGameMode's own IsMP3 call at 0x5FBBDD (where it works out the new station for the on/off
+  clicks, ebx) is a naked thunk (`VcRetuneThunk`) returning the station from our dial (10 off, 0 first, else 1) in ebx and
+  1 in al. Volume = sm[1] × fade sm[4] / 127² (cSampleManager 0x983B90). Pad: mode +0xEC, joystick state +0x96, controls off
+  `*(WORD*)(pad+0xF0)`. Mouse invert 0xA10A4C/D. CFont: as III's, SetColor takes a CRGBA pointer.
 - Finnish MP3 streams: Bauer's need `stream-redirect.bauermedia.fi/<dir>/<id>_128.mp3?aw_0_1st.bauer_loggedin=false&aw_0_1st.playerid=BMUK_tunein`
   (without playerid: 404; streaming.radioplay.fi / sharp-stream direct give the same fallback loop for every station); an
   ad preroll plays on each connect. YLE (AAC/HLS) and Nelonen (HLS AAC) have no MP3.

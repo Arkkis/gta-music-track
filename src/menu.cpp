@@ -25,6 +25,7 @@ void SaveSettings(void);
 extern int optSeparate, optCutscenes, optRadio;
 wchar_t *RadioText(const char *key);
 void RadioInitIII(void);
+void RadioInitVC(void);
 
 // a function's entry: a jump to its first `len` bytes, copied, and on; or, if another mod's hook is already there (a jump), to that
 static void *
@@ -178,8 +179,8 @@ static void __fastcall
 SwitchHook(void *menu, void *, signed char to)
 {
 	int option = Option();
-	if(to == pageAudio && Screen() == pageAudio && (option == rowAt || option == rowAt + 1)) {
-		int *opt = option == rowAt ? &optSeparate : &optCutscenes;
+	if(to == pageAudio && Screen() == pageAudio && option >= rowAt && option <= rowAt + 2) {
+		int *opt = option == rowAt ? &optSeparate : option == rowAt + 1 ? &optCutscenes : &optRadio;
 		*opt = !*opt;
 		SaveSettings();
 		return;	// the page stays, on the row
@@ -196,8 +197,8 @@ MenuInitVC(void)
 	static const BYTE switchStart[8] = { 0x53, 0x55, 0x89, 0xCD, 0x8B, 0x5C, 0x24, 0x0C };	// push ebx; push ebp; mov ebp, ecx; mov ebx, [esp+0Ch]
 	static const BYTE textGetStart[7] = { 0x53, 0x55, 0x89, 0xCB, 0x83, 0xEC, 0x40 };	// push ebx; push ebp; mov ebx, ecx; sub esp, 40h
 	if(strcmp(audio.name, "FEH_AUD") || strcmp(audio.row[rowAt - 1].name, "FEA_RSS") || strcmp(audio.row[rowAt].name, "FET_DEF") ||
-		strcmp(audio.row[rowAt + 1].name, "FEDS_TB") || audio.row[10].action || audio.row[11].action || audio.row[10].name[0] ||
-		audio.row[11].name[0] || !Hookable(FN_SwitchToNewScreen, switchStart, 8) || !Hookable(FN_CText_Get, textGetStart, 7)) {
+		strcmp(audio.row[rowAt + 1].name, "FEDS_TB") || audio.row[9].action || audio.row[10].action || audio.row[11].action ||
+		audio.row[9].name[0] || audio.row[10].name[0] || audio.row[11].name[0] || !Hookable(FN_SwitchToNewScreen, switchStart, 8) || !Hookable(FN_CText_Get, textGetStart, 7)) {
 		Log("menu: the exe or its menu table is not the original's (another mod changed it): no menu rows");
 		return;
 	}
@@ -209,16 +210,18 @@ MenuInitVC(void)
 
 	DWORD prot;
 	VirtualProtect(&audio, sizeof(audio), PAGE_READWRITE, &prot);
-	memmove(&audio.row[rowAt + 2], &audio.row[rowAt], (10 - rowAt) * sizeof(MenuRow));
+	memmove(&audio.row[rowAt + 3], &audio.row[rowAt], (9 - rowAt) * sizeof(MenuRow));
 	// Left aligned like the rows above, under the radio station picker, which the page draws at a fixed place below the Radio
 	// Station row; Restore Defaults and Back move down a little and closer, to make room (menu units, 640 x 448).
-	MenuRow &def = audio.row[rowAt + 2], &back = audio.row[rowAt + 3];
-	audio.row[rowAt] = { actChange, "MT_SEP", 0, pageAudio, 40, 346, audio.row[rowAt - 1].align, 0 };
-	audio.row[rowAt + 1] = { actChange, "MT_CUT", 0, pageAudio, 40, 369, audio.row[rowAt - 1].align, 0 };
-	def.y = 393;
-	if(!back.x && !back.y) { back.x = def.x; back.y = 416; back.align = def.align; }
+	MenuRow &def = audio.row[rowAt + 3], &back = audio.row[rowAt + 4];
+	audio.row[rowAt] = { actChange, "MT_SEP", 0, pageAudio, 40, 340, audio.row[rowAt - 1].align, 0 };
+	audio.row[rowAt + 1] = { actChange, "MT_CUT", 0, pageAudio, 40, 361, audio.row[rowAt - 1].align, 0 };
+	audio.row[rowAt + 2] = { actChange, "MT_NET", 0, pageAudio, 40, 382, audio.row[rowAt - 1].align, 0 };
+	def.y = 405;
+	if(!back.x && !back.y) { back.x = def.x; back.y = 426; back.align = def.align; }
 	VirtualProtect(&audio, sizeof(audio), prot, &prot);
-	Log("menu: two rows on the Audio Setup page");
+	Log("menu: three rows on the Audio Setup page");
+	RadioInitVC();
 }
 
 // test only (musictrack.cpp's MUSICTRACK_TEST_MENU): step 0 opens the Audio Setup page on the first row; with MUSICTRACK_TEST_MENU=2

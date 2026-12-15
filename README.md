@@ -38,14 +38,15 @@ Rows on the game's Audio Setup page (Options > Audio Setup):
 - **Cutscenes on music track** (default Off): cutscene soundtracks go to GTAMusic too. Their dialogue is in the same
   sound file as their music, so it goes along with it.
 
-- **Internet radio** (default On, GTA III for now): internet radio stations after the game's own stations. Off: only the
+- **Internet radio** (default On, GTA III and Vice City for now): internet radio stations after the game's own stations. Off: only the
   game's stations.
 
 The game's music volume slider still sets the music's volume.
 
 ## Internet radio
 
-In GTA III, changing the station in a car goes on past the game's last station to the stations listed in
+In GTA III and Vice City, changing the station in a car goes on past the game's last station (in Vice City, the MP3
+player) to the stations listed in
 `scripts\musictrack-radio.txt`, then to radio off. GTAMusic plays them, so they land on the music track, at the game's
 music volume. They pause with the game and stop when you leave the car or turn the radio off.
 
