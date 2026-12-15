@@ -5,6 +5,8 @@
 // only the last half second while it does not (the game paused, out of the car), so it comes back near live; after a while of not
 // playing it hangs up. A lost stream is tried again, quietly, a little later each time. The player plays the queue at the music
 // volume the game gives, fading in and out, and closes its output soon after the station stops.
+// Sound carries the station change it is from (ring->net.seq): once the game changes station nothing of the last one plays,
+// whatever the reader is still waiting on.
 //
 // What happens goes to GTAMusic.log beside the program (connects, errors, formats): one line per event, never per frame.
 #include <windows.h>
@@ -56,15 +58,17 @@ static CRITICAL_SECTION lock;
 static short *queue;
 static ULONG qRead, qWrite;	// in samples (one channel's); qWrite - qRead is what it holds
 static int qRate, qChans;
+static LONG qGen = -1;	// the station change (ring->net.seq) the queue's sound is from
 
 static ULONG Held(void) { return qWrite - qRead; }	// under lock
-static void Flush(void) { EnterCriticalSection(&lock); qRead = qWrite; LeaveCriticalSection(&lock); }
 
+// sound of station change `gen`: dropped when the game has changed station since
 static void
-Push(const short *pcm, int samples, int rate, int chans)
+Push(const short *pcm, int samples, int rate, int chans, LONG gen)
 {
 	EnterCriticalSection(&lock);
-	if(rate != qRate || chans != qChans) { qRead = qWrite; qRate = rate; qChans = chans; }
+	if(gen != ring->net.seq) { LeaveCriticalSection(&lock); return; }
+	if(gen != qGen || rate != qRate || chans != qChans) { qRead = qWrite; qGen = gen; qRate = rate; qChans = chans; }
 	for(int i = 0; i < samples; i++) queue[(qWrite + i) % QUEUE_SAMPLES] = pcm[i];
 	qWrite += samples;
 	ULONG keep = Wanted() ? QUEUE_SAMPLES - MINIMP3_MAX_SAMPLES_PER_FRAME : (ULONG)(rate * chans / 2);
@@ -152,7 +156,6 @@ Reader(void *)
 			memcpy(url, (const char *)ring->net.url, sizeof(url));
 			url[sizeof(url) - 1] = 0;
 			if(ring->net.seq != seq) continue;	// changed while copied
-			Flush();
 			retryAt = backoff = 0;
 			ring->net.state = NETSTATE_IDLE;
 		}
@@ -204,7 +207,7 @@ Reader(void *)
 			used += info.frame_bytes;
 			if(!samples) continue;
 			if(!heard) { NetLog("MP3 %d Hz, %d channel%s, %d kbit/s", info.hz, info.channels, info.channels == 1 ? "" : "s", info.bitrate_kbps); heard = true; backoff = 0; }
-			Push(pcm, samples * info.channels, info.hz, info.channels);
+			Push(pcm, samples * info.channels, info.hz, info.channels, seq);
 		}
 		if(!used && inLen == sizeof(in)) used = inLen;	// a full buffer and no frame in it: not MP3 there
 		if(!heard) undecoded += got;
@@ -235,15 +238,27 @@ Player(void *)
 	float gain = 0;
 	bool started = false;
 	DWORD lastWanted = 0;
+	LONG gen = -1;
 	for(;;) {
 		WaitForSingleObject(done, out ? BUFFER_MS / 3 : 50);
 		bool want = Wanted();
 		DWORD now = GetTickCount();
 		if(want) lastWanted = now;
+		LONG seq = ring->net.seq;
 		EnterCriticalSection(&lock);
+		if(qGen != seq) qRead = qWrite;	// sound of a station the game has left: none of it plays, however far behind the reader is
 		int qr = qRate, qc = qChans;
 		ULONG held = Held();
 		LeaveCriticalSection(&lock);
+		if(seq != gen) {	// another station: what the output still holds of the last goes too, and the new one fades in
+			gen = seq;
+			if(out) {
+				waveOutReset(out);
+				for(WAVEHDR &h : hdr) h.dwFlags |= WHDR_DONE;
+				gain = 0;
+				started = false;
+			}
+		}
 		if(out && ((!want && now - lastWanted > 1000) || qr != rate || qc != chans)) {	// stopped a while ago, or another format: close
 			waveOutReset(out);
 			for(WAVEHDR &h : hdr) waveOutUnprepareHeader(out, &h, sizeof(h));
@@ -283,6 +298,7 @@ Player(void *)
 			ULONG n = 0;
 			EnterCriticalSection(&lock);
 			if(!started && Held() >= (ULONG)(rate * chans * START_MS / 1000)) started = true;
+			if(qGen != ring->net.seq) qRead = qWrite;
 			if(started && (want || gain > 0)) {	// on while it plays or fades out
 				n = Held() < bufSamples ? Held() / chans * chans : bufSamples;
 				for(ULONG i = 0; i < n; i++) dst[i] = queue[(qRead + i) % QUEUE_SAMPLES];
