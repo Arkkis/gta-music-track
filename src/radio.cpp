@@ -168,6 +168,7 @@ enum : uintptr_t {
 	FN_DrawRect = 0x51F970,	// CSprite2d::DrawRect(CRect const &, CRGBA const &)
 	FN_GetPad = 0x492F60, ADDR_RetuneDelay = 0x650B84,
 	ADDR_NewMouse = 0x8809F0,	// CPad::NewMouseControllerState: buttons (left, right, middle, wheel up, wheel down, ...), +8 x, +12 y
+	ADDR_MouseMenu = 0x8F5AE9, ADDR_MouseInvertX = 0x95CC8C, ADDR_MouseInvertY = 0x95CC8D,	// what UpdateMouse flips the counts by
 	SITE_ChangeStationJustDown = 0x57D700,	// cMusicManager::ServiceGameMode's call of CPad::ChangeStationJustDown
 	SITE_UpdateMouse = 0x49272F,	// CPad::UpdatePads's call of pad 0's UpdateMouse (before the mouse affects the pad)
 	SITE_Service = 0x57A2FA,	// cAudioManager::Service's call of cMusicManager::Service
@@ -466,8 +467,10 @@ UpdateMouseHook(void *pad, void *)
 	BYTE *ms = (BYTE *)ADDR_NewMouse;
 	if(!selOpen) { memset(mouseBtn, 0, sizeof(mouseBtn)); return; }
 	memcpy(mouseBtn, ms, sizeof(mouseBtn));
-	mouseDx += *(float *)(ms + 8);
-	mouseDy += *(float *)(ms + 12);
+	// UpdateMouse flips the mouse's raw counts by the game's MousePointerStateHelper (outside the menu): back to the screen's way
+	bool menu = *(BYTE *)ADDR_MouseMenu != 0;
+	mouseDx += *(float *)(ms + 8) * (!menu && *(BYTE *)ADDR_MouseInvertX ? -1 : 1);
+	mouseDy += *(float *)(ms + 12) * (!menu && *(BYTE *)ADDR_MouseInvertY ? -1 : 1);
 	memset(ms, 0, 16);
 }
 
