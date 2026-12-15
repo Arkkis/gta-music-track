@@ -50,8 +50,10 @@ In GTA III, changing the station in a car goes on past the game's last station t
 music volume. They pause with the game and stop when you leave the car or turn the radio off.
 
 Hold the radio key in a car for a moment to open the station selector: every station at once, the game's in one column and
-the internet ones beside it. Move the mouse (or turn the wheel) to highlight one, then let go of the key (or click) to tune
-to it; right-click cancels. The mouse turns nothing in the game while the selector is open. A quick tap of the key still
+the internet ones beside it. Point at one with the mouse cursor (or turn the wheel), then let go of the key (or click) to
+tune to it; letting go off every station, or right-clicking, cancels. The mouse turns nothing in the game while the selector
+is open. With a controller there is no cursor: the d-pad or the left stick moves the highlight, letting go of the radio
+button or pressing Cross tunes, Triangle cancels, and the controller drives nothing meanwhile. A quick tap of the key still
 goes to the next station, and an internet station you only tap past is not connected to.
 
 The file ships with Finnish stations. Add your own, one per line, as `Name | URL`: the URL is the stream's own address

@@ -170,7 +170,8 @@ enum : uintptr_t {
 	ADDR_NewMouse = 0x8809F0,	// CPad::NewMouseControllerState: buttons (left, right, middle, wheel up, wheel down, ...), +8 x, +12 y
 	ADDR_MouseMenu = 0x8F5AE9, ADDR_MouseInvertX = 0x95CC8C, ADDR_MouseInvertY = 0x95CC8D,	// what UpdateMouse flips the counts by
 	SITE_ChangeStationJustDown = 0x57D700,	// cMusicManager::ServiceGameMode's call of CPad::ChangeStationJustDown
-	SITE_UpdateMouse = 0x49272F,	// CPad::UpdatePads's call of pad 0's UpdateMouse (before the mouse affects the pad)
+	SITE_UpdateMouse = 0x49272F,
+	SITE_UpdatePad = 0x492775,	// CPad::UpdatePads's call of pad 0's Update (the keyboard and the controller into its NewState)	// CPad::UpdatePads's call of pad 0's UpdateMouse (before the mouse affects the pad)
 	SITE_Service = 0x57A2FA,	// cAudioManager::Service's call of cMusicManager::Service
 	SITE_GetNextCarTuning = 0x57D899,	// in cMusicManager::ServiceGameMode
 	SITE_ServiceAmbience = 0x57DC95,	// in cMusicManager::ServiceGameMode
@@ -243,6 +244,10 @@ static DWORD keyDownAt, tapAt;
 static bool wrapOk;	// ADDR_PressWrap the original's, and writable
 static int selHi = -1;	// the highlighted station of the dial
 static float curX, curY;	// the mouse's cursor in the game's 640x448 units
+static bool padMode;	// the selector worked from a controller: no cursor, the d-pad or the left stick moves the highlight
+struct PadNav { bool up, down, left, right, accept, back; };
+static PadNav padNow, padWas;	// pad 0 this frame and the last, before the selector cleared it
+static bool padUsed, padRadio;	// the controller (not the keyboard) moved or pressed something this frame; its radio button down
 static BYTE mouseBtn[5], mouseWas[5];	// the mouse's buttons this frame and the last, the game's having been cleared
 static float mouseDx, mouseDy;
 
@@ -319,17 +324,40 @@ CellOf(const Layout &l, int i, int &col, int &row)
 	else if(i == total - 1) { col = 0; row = games; }
 	else { col = 1 + (i - games) / ROWS; row = (i - games) % ROWS; }
 }
+// the stations in column `col`, and the one at `row` of it
+static int
+ColCount(int col)
+{
+	int games = DialLast() + 1, rest = RadioCount() - (col - 1) * ROWS;
+	return col == 0 ? games + 1 : rest < ROWS ? rest : ROWS;
+}
+static int
+IndexAt(int col, int row)
+{
+	int games = DialLast() + 1;
+	return col == 0 ? (row < games ? row : DialTotal() - 1) : games + (col - 1) * ROWS + row;
+}
+// the station under (x, y), or -1
 static int
 CellAt(const Layout &l, float x, float y)
 {
+	if(x < l.left || y < l.top + 26) return -1;
 	int col = (int)((x - l.left) / l.colW), row = (int)((y - l.top - 26) / l.rowH);
-	if(col < 0) col = 0;
-	if(col >= l.cols) col = l.cols - 1;
-	if(row < 0) row = 0;
-	int games = DialLast() + 1, n = RadioCount();
-	if(col == 0) return row < games ? row : DialTotal() - 1;
-	int i = (col - 1) * ROWS + (row < ROWS ? row : ROWS - 1);
-	return games + (i < n ? i : n - 1);
+	if(col >= l.cols || row >= ColCount(col)) return -1;
+	return IndexAt(col, row);
+}
+// the highlight moved by a column and a row (a controller)
+static void
+MoveHi(const Layout &l, int dc, int dr)
+{
+	int col, row;
+	CellOf(l, selHi, col, row);
+	col += dc;
+	col = col < 0 ? 0 : col >= l.cols ? l.cols - 1 : col;
+	row += dr;
+	int rows = ColCount(col);
+	row = row < 0 ? 0 : row >= rows ? rows - 1 : row;
+	selHi = IndexAt(col, row);
 }
 static void
 CellCentre(const Layout &l, int i, float &x, float &y)
@@ -347,10 +375,12 @@ DrawSelector(void)
 	int total = DialTotal(), games = DialLast() + 1;
 	float w = (float)*(int *)ADDR_ScreenW, h = (float)*(int *)ADDR_ScreenH, sx = w / 640.0f, sy = h / 448.0f;
 	Fill(l.left * sx, l.top * sy, (l.left + l.width) * sx, (l.top + l.height) * sy, 0, 0, 0, 170);
-	int col, row;
-	CellOf(l, selHi, col, row);
-	Fill((l.left + col * l.colW + 4) * sx, (l.top + 26 + row * l.rowH) * sy, (l.left + (col + 1) * l.colW - 4) * sx,
-		(l.top + 26 + (row + 1) * l.rowH) * sy, 0x93, 0xC4, 0xD3, 70);
+	if(selHi >= 0) {
+		int col, row;
+		CellOf(l, selHi, col, row);
+		Fill((l.left + col * l.colW + 4) * sx, (l.top + 26 + row * l.rowH) * sy, (l.left + (col + 1) * l.colW - 4) * sx,
+			(l.top + 26 + (row + 1) * l.rowH) * sy, 0x93, 0xC4, 0xD3, 70);
+	}
 	((void (__cdecl *)(void))FN_Font_SetJustifyOff)();
 	((void (__cdecl *)(void))FN_Font_SetBackgroundOff)();
 	((void (__cdecl *)(void))FN_Font_SetPropOn)();
@@ -370,13 +400,24 @@ DrawSelector(void)
 		else FontColor(0x93, 0xC4, 0xD3, i < games || i == total - 1 ? 230 : 200);
 		FontPrint(x * sx, (y - 6) * sy, DialName(i));
 	}
-	wchar_t hint[64];
-	swprintf(hint, 64, L"%d/%d", selHi + 1, total);
-	FontScale(0.35f * sx, 0.6f * sy);
-	FontColor(0x93, 0xC4, 0xD3, 160);
-	((void (__cdecl *)(float))FN_Font_SetCentreSize)(l.width * sx);
-	FontPrint(320 * sx, (l.top + l.height - 14) * sy, hint);
+	if(selHi >= 0) {
+		wchar_t hint[64];
+		swprintf(hint, 64, L"%d/%d", selHi + 1, total);
+		FontScale(0.35f * sx, 0.6f * sy);
+		FontColor(0x93, 0xC4, 0xD3, 160);
+		((void (__cdecl *)(float))FN_Font_SetCentreSize)(l.width * sx);
+		FontPrint(320 * sx, (l.top + l.height - 14) * sy, hint);
+	}
 	((void (__cdecl *)(void))FN_Font_DrawFonts)();
+	if(!padMode)	// the cursor: an arrow, its tip at the mouse, over a shadow
+		for(int pass = 0; pass < 2; pass++) {
+			float d = pass ? 0 : 1.2f;
+			BYTE c = pass ? 255 : 0;
+			for(int i = 0; i < 13; i++) {
+				float wd = i < 10 ? 1 + i * 0.75f : 2.5f, x0 = curX + d + (i < 10 ? 0 : (i - 9) * 1.5f), y0 = curY + d + i;
+				Fill(x0 * sx, y0 * sy, (x0 + wd) * sx, (y0 + 1) * sy, c, c, c, 255);
+			}
+		}
 }
 
 // whether the selector may be up: a player in a vehicle with a radio, not the police's, no pause, menu or cutscene
@@ -422,23 +463,39 @@ SelFrame(void *mm)
 	if(held && !selOpen && !selSwallow && allowed && now - keyDownAt >= OPEN_MS && !Presses()) {
 		BYTE *v = PlayerVehicle();
 		selOpen = true;
+		padMode = padRadio;	// opened with the controller's radio button: worked from the controller
 		selHi = DialAt(v);
 		CellCentre(SelLayout(), selHi, curX, curY);
+		padWas = padNow;
 	}
 	if(selOpen) {
 		Layout l = SelLayout();
-		curX += mouseDx * 0.6f;
-		curY += mouseDy * 0.6f;
-		if(curX < l.left) curX = l.left;
-		if(curX > l.left + l.width - 1) curX = l.left + l.width - 1;
-		if(curY < l.top) curY = l.top;
-		if(curY > l.top + l.height - 1) curY = l.top + l.height - 1;
-		if(mouseDx || mouseDy) selHi = CellAt(l, curX, curY);
 		int total = DialTotal();
-		if(mouseBtn[3] && !mouseWas[3]) { selHi = (selHi + total - 1) % total; CellCentre(l, selHi, curX, curY); }	// the wheel
-		if(mouseBtn[4] && !mouseWas[4]) { selHi = (selHi + 1) % total; CellCentre(l, selHi, curX, curY); }
-		if(mouseBtn[1] && !mouseWas[1]) { selOpen = false; selSwallow = true; }	// the right button: cancelled
-		else if(!held || (mouseBtn[0] && !mouseWas[0])) { selOpen = false; selSwallow = held; Pick(selHi); }
+		if(mouseDx || mouseDy || mouseBtn[0] || mouseBtn[1]) padMode = false;	// the mouse: the cursor again
+		else if(padUsed && !padMode) { padMode = true; if(selHi < 0) selHi = DialAt(PlayerVehicle()); }
+		if(!padMode) {
+			curX += mouseDx * 0.6f;
+			curY += mouseDy * 0.6f;
+			curX = curX < 0 ? 0 : curX > 639 ? 639 : curX;
+			curY = curY < 0 ? 0 : curY > 447 ? 447 : curY;
+			if(mouseDx || mouseDy) selHi = CellAt(l, curX, curY);
+		} else {	// the d-pad or the stick: a step, then repeating while held
+			static int dirWas;
+			static DWORD repeatAt;
+			int dir = padNow.up ? 1 : padNow.down ? 2 : padNow.left ? 3 : padNow.right ? 4 : 0;
+			bool step = dir && (dir != dirWas || (int)(now - repeatAt) >= 0);
+			if(dir != dirWas) repeatAt = now + 350;
+			else if(step) repeatAt = now + 130;
+			dirWas = dir;
+			if(step && selHi >= 0) MoveHi(l, dir == 3 ? -1 : dir == 4 ? 1 : 0, dir == 1 ? -1 : dir == 2 ? 1 : 0);
+		}
+		int from = selHi < 0 ? DialAt(PlayerVehicle()) : selHi;	// the wheel: a station up or down the dial
+		if(mouseBtn[3] && !mouseWas[3]) { selHi = (from + total - 1) % total; CellCentre(l, selHi, curX, curY); padMode = false; }
+		if(mouseBtn[4] && !mouseWas[4]) { selHi = (from + 1) % total; CellCentre(l, selHi, curX, curY); padMode = false; }
+		bool cancel = (mouseBtn[1] && !mouseWas[1]) || (padMode && padNow.back && !padWas.back);
+		bool pick = !held || (mouseBtn[0] && !mouseWas[0]) || (padMode && padNow.accept && !padWas.accept);
+		if(cancel) { selOpen = false; selSwallow = true; }	// the right button, the controller's back: cancelled
+		else if(pick) { selOpen = false; selSwallow = held; if(selHi >= 0) Pick(selHi); }	// off every station: nothing
 	} else if(!held && heldWas && !selSwallow && allowed && now - keyDownAt < OPEN_MS) {
 		tapPending = true;	// a tap: the next station, as the game's own press
 		tapAt = now;
@@ -447,6 +504,8 @@ SelFrame(void *mm)
 	heldWas = held;
 	mouseDx = mouseDy = 0;
 	memcpy(mouseWas, mouseBtn, sizeof(mouseBtn));
+	padWas = padNow;
+	padUsed = false;
 }
 
 // CPad::ChangeStationJustDown for the music: only the taps SelFrame saw
@@ -472,6 +531,36 @@ UpdateMouseHook(void *pad, void *)
 	mouseDx += *(float *)(ms + 8) * (!menu && *(BYTE *)ADDR_MouseInvertX ? -1 : 1);
 	mouseDy += *(float *)(ms + 12) * (!menu && *(BYTE *)ADDR_MouseInvertY ? -1 : 1);
 	memset(ms, 0, 16);
+}
+
+// pad 0 updated from the keyboard and the controller: read for the selector, and while it is open from the controller, cleared but for
+// the radio button so the game neither steers nor shoots nor gets out
+typedef void (__thiscall *UpdateFn)(void *, int);
+static UpdateFn realUpdatePad;
+enum { PS_LX = 0, PS_LY = 1, PS_UP = 8, PS_DOWN = 9, PS_LEFT = 10, PS_RIGHT = 11, PS_TRIANGLE = 15, PS_CROSS = 16 };	// CControllerState's
+static void __fastcall
+UpdatePadHook(void *pad, void *, int n)
+{
+	realUpdatePad(pad, n);
+	static const int offs[4] = { 0x08, 0x24, 0x1A, 0x22 };
+	BYTE *p = (BYTE *)pad;
+	short *ns = (short *)p, *joy = (short *)(p + 0x7E);	// NewState, PCTempJoyState
+	WORD mode = *(WORD *)(p + 0xD4);
+	padNow.up = ns[PS_UP] || ns[PS_LY] < -64;
+	padNow.down = ns[PS_DOWN] || ns[PS_LY] > 64;
+	padNow.left = ns[PS_LEFT] || ns[PS_LX] < -64;
+	padNow.right = ns[PS_RIGHT] || ns[PS_LX] > 64;
+	padNow.accept = ns[PS_CROSS] != 0;
+	padNow.back = ns[PS_TRIANGLE] != 0;
+	padRadio = mode < 4 && joy[offs[mode] / 2] != 0;
+	if(joy[PS_UP] || joy[PS_DOWN] || joy[PS_LEFT] || joy[PS_RIGHT] || joy[PS_CROSS] || joy[PS_TRIANGLE] || joy[PS_LX] < -64 ||
+		joy[PS_LX] > 64 || joy[PS_LY] < -64 || joy[PS_LY] > 64)
+		padUsed = true;
+	if(selOpen && padMode) {
+		short radio = mode < 4 ? ns[offs[mode] / 2] : 0;
+		memset(ns, 0, 0x2A);
+		if(mode < 4) ns[offs[mode] / 2] = radio;
+	}
 }
 
 // the station name on the screen: the selector while it is open; else where the presses lead, ours included, the game drawing it as
@@ -528,7 +617,7 @@ RadioInitIII(void)
 	using namespace iii;
 	if(!stationCount) return;
 	const uintptr_t sites[] = { SITE_Service, SITE_GetNextCarTuning, SITE_ServiceAmbience, SITE_DisplayRadioStationName,
-		SITE_ChangeStationJustDown, SITE_UpdateMouse };
+		SITE_ChangeStationJustDown, SITE_UpdateMouse, SITE_UpdatePad };
 	for(uintptr_t at : sites)
 		if(*(BYTE *)at != 0xE8) { Log("radio: the exe is not the original's at %08x (another mod): no internet stations", (unsigned)at); return; }
 	realService = (VoidFn)RelTarget(SITE_Service);
@@ -542,6 +631,8 @@ RadioInitIII(void)
 	realUpdateMouse = (VoidFn)RelTarget(SITE_UpdateMouse);
 	Call(SITE_ChangeStationJustDown, (void *)ChangeStationHook);
 	Call(SITE_UpdateMouse, (void *)UpdateMouseHook);
+	realUpdatePad = (UpdateFn)RelTarget(SITE_UpdatePad);
+	Call(SITE_UpdatePad, (void *)UpdatePadHook);
 	DWORD prot;
 	wrapOk = *(BYTE *)ADDR_PressWrap == 0x0B && VirtualProtect((void *)ADDR_PressWrap, 1, PAGE_EXECUTE_READWRITE, &prot);
 	Log("radio: internet stations after the game's own in the car radio; the radio key held: the station selector");
