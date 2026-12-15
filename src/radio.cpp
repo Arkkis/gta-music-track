@@ -95,13 +95,15 @@ RadioLoad(void)
 
 int RadioCount(void) { return optRadio ? stationCount : 0; }
 
+static int urlOf = -1;	// the station the helper was last told the address of
+
 // The helper: station `sel` (-1: none) at `volume` (0..1000). Every frame, from the game's thread: no waiting here.
 void
 RadioOutput(int sel, int volume)
 {
 	MusicRing *r = MusicRingPtr();
 	if(!r) return;
-	static int urlOf = -1, playing = -1;
+	static int playing = -1;
 	if(sel >= stationCount) sel = -1;
 	if(sel >= 0 && sel != urlOf) {
 		strcpy(r->net.url, stations[sel].url);
@@ -154,6 +156,20 @@ enum : uintptr_t {
 	FN_FindPlayerVehicle = 0x4A10C0,
 	FN_IsMP3RadioChannelAvailable = 0x566490,	// cSampleManager
 	FN_IsStreamPlaying = 0x568290, FN_StopStreamedFile = 0x5680E0,	// cSampleManager(stream)
+	FN_RadioShown = 0x57E4B0,	// cMusicManager: whether the station name may show (a player in a vehicle with a radio)
+	ADDR_MenuOn = 0x6FAD68, ADDR_Cutscene = 0x95CD5B,	// the game's other reasons for no station name
+	ADDR_NameShown = 0x650B9C, ADDR_NameFrames = 0x650BA1,	// the name DisplayRadioStationName shows, and for how many more frames
+	ADDR_PressWrap = 0x57D768,	// ServiceGameMode's `cmp gNumRetunePresses, 11` (with the MP3 player): the 11
+	ADDR_ScreenW = 0x8F436C, ADDR_ScreenH = 0x8F4370,	// RsGlobal
+	ADDR_TheText = 0x941520, FN_CText_Get = 0x52C5A0,
+	FN_Font_SetScale = 0x501B80, FN_Font_SetColor = 0x501BD0, FN_Font_SetJustifyOff = 0x501C80, FN_Font_SetCentreOn = 0x501C90,
+	FN_Font_SetCentreSize = 0x501CD0, FN_Font_SetBackgroundOff = 0x501CF0, FN_Font_SetPropOn = 0x501DA0, FN_Font_SetFontStyle = 0x501DB0,
+	FN_Font_PrintString = 0x500F50, FN_Font_DrawFonts = 0x501B50,	// CFont
+	FN_DrawRect = 0x51F970,	// CSprite2d::DrawRect(CRect const &, CRGBA const &)
+	FN_GetPad = 0x492F60, ADDR_RetuneDelay = 0x650B84,
+	ADDR_NewMouse = 0x8809F0,	// CPad::NewMouseControllerState: buttons (left, right, middle, wheel up, wheel down, ...), +8 x, +12 y
+	SITE_ChangeStationJustDown = 0x57D700,	// cMusicManager::ServiceGameMode's call of CPad::ChangeStationJustDown
+	SITE_UpdateMouse = 0x49272F,	// CPad::UpdatePads's call of pad 0's UpdateMouse (before the mouse affects the pad)
 	SITE_Service = 0x57A2FA,	// cAudioManager::Service's call of cMusicManager::Service
 	SITE_GetNextCarTuning = 0x57D899,	// in cMusicManager::ServiceGameMode
 	SITE_ServiceAmbience = 0x57DC95,	// in cMusicManager::ServiceGameMode
@@ -216,16 +232,259 @@ AmbienceHook(void *mm, void *)
 	m[3] = OFF;
 }
 
-// the station name on the screen: where the presses lead, ours included; the game draws it as one of its own
+// ---- the station selector: the radio key held (in a vehicle with a radio) shows every station; the mouse picks one, releasing the key
+// (or the left button) tunes to it, the right button cancels. A tap of the key is still the next station. The mouse is the
+// selector's while it is open: the game gets none of it.
+enum { OPEN_MS = 250, HOLD_MS = 800, ROWS = 14 };
+static DWORD lastPressAt;	// when a tap last changed the station (0: none since a pick): ours start once the key has rested HOLD_MS
+static bool selOpen, selSwallow, tapPending;	// open; the key's press used up (picked, cancelled): nothing on its release
+static DWORD keyDownAt, tapAt;
+static bool wrapOk;	// ADDR_PressWrap the original's, and writable
+static int selHi = -1;	// the highlighted station of the dial
+static float curX, curY;	// the mouse's cursor in the game's 640x448 units
+static BYTE mouseBtn[5], mouseWas[5];	// the mouse's buttons this frame and the last, the game's having been cleared
+static float mouseDx, mouseDy;
+
+struct Rgba { BYTE r, g, b, a; };
+struct Rect { float left, bottom, right, top; };	// CRect
+static wchar_t *GameText(const char *key) { return ((wchar_t *(__thiscall *)(void *, const char *))FN_CText_Get)((void *)ADDR_TheText, key); }
+static void FontScale(float x, float y) { ((void (__cdecl *)(float, float))FN_Font_SetScale)(x, y); }
+static void
+FontColor(BYTE r, BYTE g, BYTE b, int a)
+{
+	Rgba c = { r, g, b, (BYTE)a };
+	((void (__cdecl *)(Rgba *))FN_Font_SetColor)(&c);
+}
+static void FontPrint(float x, float y, const wchar_t *t) { ((void (__cdecl *)(float, float, const wchar_t *))FN_Font_PrintString)(x, y, t); }
+static void
+Fill(float l, float t, float r, float b, BYTE cr, BYTE cg, BYTE cb, BYTE ca)
+{
+	Rect rc = { l, b, r, t };
+	Rgba c = { cr, cg, cb, ca };
+	((void (__cdecl *)(Rect *, Rgba *))FN_DrawRect)(&rc, &c);
+}
+
+// the dial: the game's stations 0..last, ours, radio off
+static int DialLast(void) { return Mp3() ? 9 : 8; }
+static int DialTotal(void) { return DialLast() + 1 + RadioCount() + 1; }
+
+// station `i` of the dial as the game names it
+static const wchar_t *
+DialName(int i)
+{
+	int last = DialLast();
+	if(i == DialTotal() - 1) return L"RADIO OFF";
+	if(i > last) return stations[i - last - 1].label;
+	char key[8];
+	snprintf(key, sizeof(key), "FEA_FM%d", i);
+	const wchar_t *t = GameText(key);
+	return t ? t : L"?";
+}
+
+// where the vehicle's radio is on the dial, or -1 off it (the police radio)
+static int
+DialAt(BYTE *v)
+{
+	int last = DialLast();
+	if(NetActive()) return last + 1 + netSel;
+	BYTE s = v[vehStation];
+	return s <= last ? s : s == OFF ? DialTotal() - 1 : -1;
+}
+
+// The layout, in 640x448 units: the game's stations and radio off in the first column, ours in columns of ROWS beside it under an
+// INTERNET heading, all in a dark panel centred on the screen.
+struct Layout { int cols, rows; float colW, rowH, left, top, width, height; };
+static Layout
+SelLayout(void)
+{
+	Layout l;
+	int n = RadioCount();
+	l.cols = 1 + (n + ROWS - 1) / ROWS;
+	l.rows = DialLast() + 2;
+	if(l.rows < ROWS && n > l.rows) l.rows = n < ROWS ? n : ROWS;
+	l.colW = l.cols <= 3 ? 170.0f : 560.0f / l.cols;
+	l.rowH = 17.0f;
+	l.width = l.cols * l.colW;
+	l.height = 26 + l.rows * l.rowH + 18;
+	l.left = 320 - l.width / 2;
+	l.top = 224 - l.height / 2;
+	return l;
+}
+static void
+CellOf(const Layout &l, int i, int &col, int &row)
+{
+	int games = DialLast() + 1, total = DialTotal();
+	if(i < games) { col = 0; row = i; }
+	else if(i == total - 1) { col = 0; row = games; }
+	else { col = 1 + (i - games) / ROWS; row = (i - games) % ROWS; }
+}
+static int
+CellAt(const Layout &l, float x, float y)
+{
+	int col = (int)((x - l.left) / l.colW), row = (int)((y - l.top - 26) / l.rowH);
+	if(col < 0) col = 0;
+	if(col >= l.cols) col = l.cols - 1;
+	if(row < 0) row = 0;
+	int games = DialLast() + 1, n = RadioCount();
+	if(col == 0) return row < games ? row : DialTotal() - 1;
+	int i = (col - 1) * ROWS + (row < ROWS ? row : ROWS - 1);
+	return games + (i < n ? i : n - 1);
+}
+static void
+CellCentre(const Layout &l, int i, float &x, float &y)
+{
+	int col, row;
+	CellOf(l, i, col, row);
+	x = l.left + (col + 0.5f) * l.colW;
+	y = l.top + 26 + (row + 0.5f) * l.rowH;
+}
+
+static void
+DrawSelector(void)
+{
+	Layout l = SelLayout();
+	int total = DialTotal(), games = DialLast() + 1;
+	float w = (float)*(int *)ADDR_ScreenW, h = (float)*(int *)ADDR_ScreenH, sx = w / 640.0f, sy = h / 448.0f;
+	Fill(l.left * sx, l.top * sy, (l.left + l.width) * sx, (l.top + l.height) * sy, 0, 0, 0, 170);
+	int col, row;
+	CellOf(l, selHi, col, row);
+	Fill((l.left + col * l.colW + 4) * sx, (l.top + 26 + row * l.rowH) * sy, (l.left + (col + 1) * l.colW - 4) * sx,
+		(l.top + 26 + (row + 1) * l.rowH) * sy, 0x93, 0xC4, 0xD3, 70);
+	((void (__cdecl *)(void))FN_Font_SetJustifyOff)();
+	((void (__cdecl *)(void))FN_Font_SetBackgroundOff)();
+	((void (__cdecl *)(void))FN_Font_SetPropOn)();
+	((void (__cdecl *)(short))FN_Font_SetFontStyle)(2);
+	((void (__cdecl *)(void))FN_Font_SetCentreOn)();
+	((void (__cdecl *)(float))FN_Font_SetCentreSize)((l.colW - 8) * sx);
+	FontScale(0.45f * sx, 0.8f * sy);
+	FontColor(0xE1, 0xB8, 0x5C, 255);
+	FontPrint((l.left + 0.5f * l.colW) * sx, (l.top + 7) * sy, L"RADIO");
+	if(l.cols > 1) FontPrint((l.left + (1 + (l.cols - 1) * 0.5f) * l.colW) * sx, (l.top + 7) * sy, L"INTERNET");
+	float scale = l.colW < 150 ? 0.4f : 0.47f;
+	for(int i = 0; i < total; i++) {
+		float x, y;
+		CellCentre(l, i, x, y);
+		FontScale(scale * sx, scale * 1.7f * sy);
+		if(i == selHi) FontColor(0xFF, 0xFF, 0xFF, 255);
+		else FontColor(0x93, 0xC4, 0xD3, i < games || i == total - 1 ? 230 : 200);
+		FontPrint(x * sx, (y - 6) * sy, DialName(i));
+	}
+	wchar_t hint[64];
+	swprintf(hint, 64, L"%d/%d", selHi + 1, total);
+	FontScale(0.35f * sx, 0.6f * sy);
+	FontColor(0x93, 0xC4, 0xD3, 160);
+	((void (__cdecl *)(float))FN_Font_SetCentreSize)(l.width * sx);
+	FontPrint(320 * sx, (l.top + l.height - 14) * sy, hint);
+	((void (__cdecl *)(void))FN_Font_DrawFonts)();
+}
+
+// whether the selector may be up: a player in a vehicle with a radio, not the police's, no pause, menu or cutscene
+static bool
+SelAllowed(void *mm)
+{
+	BYTE *v = PlayerVehicle();
+	return v && DialAt(v) >= 0 && ((BYTE *)mm)[3] != POLICE && !*(BYTE *)ADDR_UserPause && !*(BYTE *)ADDR_CodePause &&
+		!*(BYTE *)ADDR_MenuOn && *(BYTE *)ADDR_Cutscene != 1 && ((bool (__thiscall *)(void *))FN_RadioShown)(mm);
+}
+
+// the radio key held on pad 0, by its mode as CPad::ChangeStationJustDown reads it
+static bool
+KeyHeld(void)
+{
+	static const int offs[4] = { 0x08, 0x24, 0x1A, 0x22 };
+	BYTE *pad = ((BYTE *(__cdecl *)(int))FN_GetPad)(0);
+	WORD mode = *(WORD *)(pad + 0xD4);
+	return !pad[0xDF] && mode < 4 && *(short *)(pad + offs[mode]) != 0;
+}
+
+// tune to station `to` of the dial: as so many presses at once, applied by NextTuningHook in the next frame
+static void
+Pick(int to)
+{
+	BYTE *v = PlayerVehicle();
+	int at = v ? DialAt(v) : -1, total = DialTotal();
+	if(at < 0 || to == at) return;
+	Presses() = (to - at + total) % total;
+	*(int *)ADDR_RetuneDelay = 1;
+	lastPressAt = 0;	// ours start at once
+}
+
+// a frame of the selector, before the music's: the key, the mouse
+static void
+SelFrame(void *mm)
+{
+	DWORD now = GetTickCount();
+	bool held = KeyHeld(), allowed = SelAllowed(mm);
+	static bool heldWas;
+	if(held && !heldWas) { keyDownAt = now; selSwallow = false; }
+	if(selOpen && !allowed) { selOpen = false; selSwallow = true; }	// a menu, a cutscene, out of the vehicle: cancelled
+	if(held && !selOpen && !selSwallow && allowed && now - keyDownAt >= OPEN_MS && !Presses()) {
+		BYTE *v = PlayerVehicle();
+		selOpen = true;
+		selHi = DialAt(v);
+		CellCentre(SelLayout(), selHi, curX, curY);
+	}
+	if(selOpen) {
+		Layout l = SelLayout();
+		curX += mouseDx * 0.6f;
+		curY += mouseDy * 0.6f;
+		if(curX < l.left) curX = l.left;
+		if(curX > l.left + l.width - 1) curX = l.left + l.width - 1;
+		if(curY < l.top) curY = l.top;
+		if(curY > l.top + l.height - 1) curY = l.top + l.height - 1;
+		if(mouseDx || mouseDy) selHi = CellAt(l, curX, curY);
+		int total = DialTotal();
+		if(mouseBtn[3] && !mouseWas[3]) { selHi = (selHi + total - 1) % total; CellCentre(l, selHi, curX, curY); }	// the wheel
+		if(mouseBtn[4] && !mouseWas[4]) { selHi = (selHi + 1) % total; CellCentre(l, selHi, curX, curY); }
+		if(mouseBtn[1] && !mouseWas[1]) { selOpen = false; selSwallow = true; }	// the right button: cancelled
+		else if(!held || (mouseBtn[0] && !mouseWas[0])) { selOpen = false; selSwallow = held; Pick(selHi); }
+	} else if(!held && heldWas && !selSwallow && allowed && now - keyDownAt < OPEN_MS) {
+		tapPending = true;	// a tap: the next station, as the game's own press
+		tapAt = now;
+	}
+	if(!held) selSwallow = false;
+	heldWas = held;
+	mouseDx = mouseDy = 0;
+	memcpy(mouseWas, mouseBtn, sizeof(mouseBtn));
+}
+
+// CPad::ChangeStationJustDown for the music: only the taps SelFrame saw
+static bool __fastcall
+ChangeStationHook(void *, void *)
+{
+	bool tap = tapPending && GetTickCount() - tapAt < 500;
+	tapPending = false;
+	return tap;
+}
+
+// pad 0's mouse, read: while the selector is open it is the selector's, cleared before the game reads it
+static VoidFn realUpdateMouse;
+static void __fastcall
+UpdateMouseHook(void *pad, void *)
+{
+	realUpdateMouse(pad);
+	BYTE *ms = (BYTE *)ADDR_NewMouse;
+	if(!selOpen) { memset(mouseBtn, 0, sizeof(mouseBtn)); return; }
+	memcpy(mouseBtn, ms, sizeof(mouseBtn));
+	mouseDx += *(float *)(ms + 8);
+	mouseDy += *(float *)(ms + 12);
+	memset(ms, 0, 16);
+}
+
+// the station name on the screen: the selector while it is open; else where the presses lead, ours included, the game drawing it as
+// one of its own
 static void __fastcall
 DisplayHook(void *mm, void *)
 {
 	BYTE *m = (BYTE *)mm;
-	int n = RadioCount(), presses = Presses();
+	if(selOpen) {
+		if(SelAllowed(mm)) DrawSelector();
+		return;
+	}
+	int n = RadioCount(), presses = Presses(), last = DialLast();
 	bool net = NetActive();
 	int s = net ? firstNet + netSel : m[3] == AMBIENT_WATER ? OFF : m[3];
 	if(!n || (!net && !presses) || (s > OFF && s < firstNet) || s == POLICE) { realDisplay(mm); return; }
-	int last = Mp3() ? 9 : 8;
 	for(int p = 0; p < presses; p++)
 		s = s >= firstNet ? (s + 1 - firstNet < n ? s + 1 : OFF) : s == OFF ? 0 : s == last ? firstNet : s + 1;
 	BYTE track = m[3];
@@ -238,16 +497,24 @@ DisplayHook(void *mm, void *)
 	textStation = -1;
 }
 
-// the music's frame: what the helper plays
+// the music's frame: what the helper plays. A station taps only pass over is not fetched: one of ours starts once the radio key has
+// rested HOLD_MS (the game applies the taps half a second after the last one anyway); a pick starts at once.
 static void __fastcall
 ServiceHook(void *mm, void *)
 {
+	if(wrapOk) *(BYTE *)ADDR_PressWrap = RadioCount() ? 0x7F : 0x0B;	// with ours the dial is longer than 11: no wrapping of the presses
+	SelFrame(mm);
+	int before = Presses();
 	realService(mm);
+	DWORD now = GetTickCount();
+	if(Presses() > before) lastPressAt = now ? now : 1;
 	BYTE *v = PlayerVehicle();
 	if(netSel >= 0 && v && v != netVeh) netSel = -1;	// another vehicle: its own station
 	BYTE *m = (BYTE *)mm, *sm = (BYTE *)ADDR_SampleManager;
 	bool on = m[0] && !m[1] && m[2] == 1 && !*(BYTE *)ADDR_UserPause && !*(BYTE *)ADDR_CodePause && NetActive();
-	RadioOutput(on ? netSel : -1, sm[1] * sm[3] * 1000 / (127 * 127));
+	int sel = on ? netSel : -1;
+	if(sel >= 0 && sel != urlOf && lastPressAt && now - lastPressAt < HOLD_MS) sel = -1;	// still tapping through
+	RadioOutput(sel, sm[1] * sm[3] * 1000 / (127 * 127));
 }
 }
 
@@ -257,7 +524,8 @@ RadioInitIII(void)
 {
 	using namespace iii;
 	if(!stationCount) return;
-	const uintptr_t sites[] = { SITE_Service, SITE_GetNextCarTuning, SITE_ServiceAmbience, SITE_DisplayRadioStationName };
+	const uintptr_t sites[] = { SITE_Service, SITE_GetNextCarTuning, SITE_ServiceAmbience, SITE_DisplayRadioStationName,
+		SITE_ChangeStationJustDown, SITE_UpdateMouse };
 	for(uintptr_t at : sites)
 		if(*(BYTE *)at != 0xE8) { Log("radio: the exe is not the original's at %08x (another mod): no internet stations", (unsigned)at); return; }
 	realService = (VoidFn)RelTarget(SITE_Service);
@@ -268,5 +536,10 @@ RadioInitIII(void)
 	Call(SITE_GetNextCarTuning, (void *)NextTuningHook);
 	Call(SITE_ServiceAmbience, (void *)AmbienceHook);
 	Call(SITE_DisplayRadioStationName, (void *)DisplayHook);
-	Log("radio: internet stations after the game's own in the car radio");
+	realUpdateMouse = (VoidFn)RelTarget(SITE_UpdateMouse);
+	Call(SITE_ChangeStationJustDown, (void *)ChangeStationHook);
+	Call(SITE_UpdateMouse, (void *)UpdateMouseHook);
+	DWORD prot;
+	wrapOk = *(BYTE *)ADDR_PressWrap == 0x0B && VirtualProtect((void *)ADDR_PressWrap, 1, PAGE_EXECUTE_READWRITE, &prot);
+	Log("radio: internet stations after the game's own in the car radio; the radio key held: the station selector");
 }

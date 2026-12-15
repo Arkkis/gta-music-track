@@ -6,6 +6,7 @@ Changes not yet in a release wait under Unreleased.
 ## Unreleased
 
 - GTA III: internet radio. Stations listed in `scripts\musictrack-radio.txt` (`Name | URL`, one per line) come after the game's own stations when you change the station in a car, and play on the music track at the game's music volume. Ships with 14 Finnish stations. MP3 streams only.
+- GTA III: hold the radio key in a car to open a station selector with every station; pick one with the mouse and let go of the key. A tap still goes to the next station.
 - GTA III: a new Audio Setup row, "Internet radio" (On by default), to hide them.
 
 ## 1.0.0

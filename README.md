@@ -49,6 +49,11 @@ In GTA III, changing the station in a car goes on past the game's last station t
 `scripts\musictrack-radio.txt`, then to radio off. GTAMusic plays them, so they land on the music track, at the game's
 music volume. They pause with the game and stop when you leave the car or turn the radio off.
 
+Hold the radio key in a car for a moment to open the station selector: every station at once, the game's in one column and
+the internet ones beside it. Move the mouse (or turn the wheel) to highlight one, then let go of the key (or click) to tune
+to it; right-click cancels. The mouse turns nothing in the game while the selector is open. A quick tap of the key still
+goes to the next station, and an internet station you only tap past is not connected to.
+
 The file ships with Finnish stations. Add your own, one per line, as `Name | URL`: the URL is the stream's own address
 (often in the station's .m3u or .pls playlist, which opens in a text editor). Only MP3 streams play: AAC, Ogg and HLS
 (.m3u8) streams don't, so YLE's and Nelonen Media's stations are not in the list. Bauer Media's stations play an ad when
