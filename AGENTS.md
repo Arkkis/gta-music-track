@@ -100,10 +100,18 @@ driver crashed mss32. Both drivers must be DirectSound, hence the creation handl
 - The ASI never touches the network: each frame `RadioOutput(sel, volume)` writes ring.h `net` (url+`seq` on change, `play`,
   `volume` 0..1000, `beat` = GetTickCount). The helper mutes when `beat` is over 1 s old; it reports `state` (NETSTATE_*),
   which the ASI logs as `radio: helper: …` in musictrack.log. The helper logs net events to `GTAMusic.log` always.
-- Helper: reader keeps ≤3 s decoded ahead while playing, only 0.5 s while not (pause, on foot), hangs up after 15 s unused,
-  retries 2→15 s backoff, 60 s on not-MP3 (content type aac/mp4/ogg/mpegurl/… or 128 KB without an MP3 frame). Player: own
-  waveOut at the stream's rate, 5×60 ms buffers, 0.5 s prebuffer, 80 ms gain ramps, closes 1 s after stop. UA `GTAMusic/1.0`
-  (Bauer accepts it).
+- Helper: reader keeps ≤15 s decoded ahead while playing (as far as the station bursts), only 2 s while not (pause, on foot),
+  hangs up after 15 s unused, retries 2→15 s backoff, 60 s on not-MP3 (content type aac/mp4/ogg/mpegurl/… or 128 KB without
+  an MP3 frame). Player: own waveOut at the stream's rate, 5×60 ms buffers, 2 s prebuffer (and again after running dry),
+  never skips; drift: under 1 s / over 10 s queued it repeats / leaves out one sample frame in 1000. 80 ms gain ramps, closes
+  1 s after stop. UA `GTAMusic/1.0` (Bauer accepts it).
+- minimp3 gotcha: only decode with ≥4 KB (`DECODE_MARGIN`) left in the input. A frame at the end of the buffer can't be
+  checked against the next header, so minimp3 scans past it and drops it: about 10% of the sound was lost that way in 1.1.0
+  (the owner's "small cuts constantly").
+- Measuring the radio without a game: a fake game that creates the ring, sets `net` and beats every 16 ms, then starts
+  `GTAMusic.exe <pid> play` under Wine with `MUSICTRACK_DEBUG=1` (volume 0). The helper then logs the queue, dry-runs, skips,
+  repeats/drops and in/out ms every 10 s to GTAMusic.log. 2026-12-20, Radio Nova and Radio Helsinki for 4 min each: 0 dry,
+  0 skipped, in = out within 0.05%.
 - III hooks (E8 call sites, checked for E8 before patching; only installed when the menu's CText::Get hook is in, from
   `MenuInitIII`): cMusicManager::Service 0x57D440 at 0x57A2FA; GetNextCarTuning 0x57E5A0 at 0x57D899 (presses run one at a
   time: past the game's last station → our 0..n-1 → radio off); ServiceAmbience 0x57DCB0 at 0x57DC95 (no city ambience while

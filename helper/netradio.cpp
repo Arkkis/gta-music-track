@@ -1,10 +1,13 @@
 // netradio.cpp -- the helper's internet radio: the station the game picked (the shared block's `net`, ring.h), fetched over HTTP(S)
 // with WinHTTP, decoded with minimp3 (MP3 only) and played on an output of its own in this program, so it is on the music track.
 //
-// Two threads. The reader keeps the connection and decodes into a queue of PCM: ahead by up to a few seconds while the station plays,
-// only the last half second while it does not (the game paused, out of the car), so it comes back near live; after a while of not
-// playing it hangs up. A lost stream is tried again, quietly, a little later each time. The player plays the queue at the music
-// volume the game gives, fading in and out, and closes its output soon after the station stops.
+// Two threads. The reader keeps the connection and decodes into a queue of PCM: ahead by as much as the station sends, up to
+// AHEAD_MS, while it plays; only the last START_MS while it does not (the game paused, out of the car), so it comes back near live
+// and at once; after a while of not playing it hangs up. A lost stream is tried again, quietly, a little later each time. The
+// player plays the queue at the music volume the game gives, fading in and out, and closes its output soon after the station stops.
+// Jitter: a station sends in uneven bursts, and for half a minute at a time can send less than real time. The player starts only
+// with START_MS in the queue (and again after it ran dry), and never skips ahead to catch up. The station's clock and the sound
+// card's differ a little: outside LOW_MS..HIGH_MS the player repeats or leaves out one sample in DRIFT_FRAMES, which nobody hears.
 // Sound carries the station change it is from (ring->net.seq): once the game changes station nothing of the last one plays,
 // whatever the reader is still waiting on.
 //
@@ -53,12 +56,15 @@ Wanted(void)
 }
 
 // ---- the queue of decoded sound, 16 bit
-enum { QUEUE_SAMPLES = 48000 * 2 * 6 };	// 6 s of 48 kHz stereo
+enum { QUEUE_SAMPLES = 48000 * 2 * 24 };	// 24 s of 48 kHz stereo
+enum { DECODE_MARGIN = 4096 };	// bytes: more than two of the largest MP3 frames (320 kbit/s at 32 kHz: 1441)
+enum { START_MS = 2000, AHEAD_MS = 15000, LOW_MS = 1000, HIGH_MS = 10000, DRIFT_FRAMES = 1000 };
 static CRITICAL_SECTION lock;
 static short *queue;
 static ULONG qRead, qWrite;	// in samples (one channel's); qWrite - qRead is what it holds
 static int qRate, qChans;
 static LONG qGen = -1;	// the station change (ring->net.seq) the queue's sound is from
+static ULONG statTrim, statDry, statRepeat, statDrop, statIn, statOut;	// MUSICTRACK_DEBUG's figures, in samples or times
 
 static ULONG Held(void) { return qWrite - qRead; }	// under lock
 
@@ -71,8 +77,12 @@ Push(const short *pcm, int samples, int rate, int chans, LONG gen)
 	if(gen != qGen || rate != qRate || chans != qChans) { qRead = qWrite; qGen = gen; qRate = rate; qChans = chans; }
 	for(int i = 0; i < samples; i++) queue[(qWrite + i) % QUEUE_SAMPLES] = pcm[i];
 	qWrite += samples;
-	ULONG keep = Wanted() ? QUEUE_SAMPLES - MINIMP3_MAX_SAMPLES_PER_FRAME : (ULONG)(rate * chans / 2);
-	if(Held() > keep) qRead = qWrite - keep;	// too far behind: the oldest goes
+	statIn += samples;
+	ULONG keep = Wanted() ? QUEUE_SAMPLES - MINIMP3_MAX_SAMPLES_PER_FRAME : (ULONG)(rate * chans / 1000 * START_MS);
+	if(Held() > keep) {	// not playing (or, never while it plays, full): the oldest goes
+		if(Wanted()) statTrim += Held() - keep;
+		qRead = qWrite - keep;
+	}
 	LeaveCriticalSection(&lock);
 }
 
@@ -183,7 +193,7 @@ Reader(void *)
 		}
 		// enough ahead while it plays: wait
 		EnterCriticalSection(&lock);
-		bool full = want && Held() > (ULONG)(qRate * qChans * 3);
+		bool full = want && Held() > (ULONG)(qRate * qChans / 1000 * AHEAD_MS);
 		LeaveCriticalSection(&lock);
 		if(full) { Sleep(20); continue; }
 		DWORD avail = 0, got = 0;
@@ -199,8 +209,10 @@ Reader(void *)
 			continue;
 		}
 		inLen += got;
+		// Only frames with the next one's start behind them: given a frame that ends the buffer, or one cut short, minimp3 cannot
+		// check it against the next and skips over it, a cut of a frame (26 ms) every read, a tenth of the sound
 		DWORD used = 0;
-		for(;;) {
+		while(inLen - used >= DECODE_MARGIN) {
 			mp3dec_frame_info_t info;
 			int samples = mp3dec_decode_frame(&dec, in + used, inLen - used, pcm, &info);
 			if(!info.frame_bytes) break;
@@ -224,7 +236,7 @@ Reader(void *)
 }
 
 // ---- the player
-enum { BUFFERS = 5, BUFFER_MS = 60, START_MS = 500 };
+enum { BUFFERS = 5, BUFFER_MS = 60 };
 
 static DWORD WINAPI
 Player(void *)
@@ -239,6 +251,10 @@ Player(void *)
 	bool started = false;
 	DWORD lastWanted = 0;
 	LONG gen = -1;
+	ULONG driftAt = 0;
+	DWORD statAt = 0;
+	char dv[4];
+	bool debug = GetEnvironmentVariableA("MUSICTRACK_DEBUG", dv, sizeof(dv)) != 0;
 	for(;;) {
 		WaitForSingleObject(done, out ? BUFFER_MS / 3 : 50);
 		bool want = Wanted();
@@ -291,6 +307,12 @@ Player(void *)
 			gain = 0;
 			started = true;
 		}
+		if(debug && now - statAt >= 10000 && qr) {
+			statAt = now;
+			NetLog("queue %lu ms, ran dry %lu, skipped %lu ms, repeated %lu, left out %lu samples, in %lu out %lu ms", held * 1000 / (qr * qc),
+				statDry, statTrim * 1000 / (qr * qc), statRepeat, statDrop, statIn * 1000 / (qr * qc), statOut * 1000 / (qr * qc));
+			statIn = statOut = 0;
+		}
 		float target = want ? ring->net.volume / 1000.0f : 0.0f, step = 1.0f / (rate * 0.08f);	// 80 ms fades
 		for(WAVEHDR &h : hdr) {
 			if(!(h.dwFlags & WHDR_DONE)) continue;
@@ -300,10 +322,24 @@ Player(void *)
 			if(!started && Held() >= (ULONG)(rate * chans * START_MS / 1000)) started = true;
 			if(qGen != ring->net.seq) qRead = qWrite;
 			if(started && (want || gain > 0)) {	// on while it plays or fades out
-				n = Held() < bufSamples ? Held() / chans * chans : bufSamples;
-				for(ULONG i = 0; i < n; i++) dst[i] = queue[(qRead + i) % QUEUE_SAMPLES];
-				qRead += n;
-				if(n < bufSamples) started = false;	// ran dry: wait for a little again
+				ULONG h = Held(), perMs = rate * chans / 1000;
+				int drift = h > perMs * HIGH_MS ? 1 : h < perMs * LOW_MS ? -1 : 0;	// ahead: leave a sample out; behind: repeat one
+				while(n < bufSamples && Held() >= (ULONG)chans) {
+					for(int c = 0; c < chans; c++) dst[n + c] = queue[(qRead + c) % QUEUE_SAMPLES];
+					n += chans;
+					if(drift && ++driftAt >= DRIFT_FRAMES) {
+						driftAt = 0;
+						if(drift < 0) { statRepeat++; continue; }	// this one again
+						if(Held() >= 2u * chans) { qRead += chans; statDrop++; }	// the next one not
+					}
+					qRead += chans;
+				}
+				statOut += n;
+				if(n < bufSamples) {	// ran dry: silence until START_MS is in again
+					started = false;
+					statDry++;
+					NetLog("ran dry: buffering again");
+				}
 			}
 			LeaveCriticalSection(&lock);
 			memset(dst + n, 0, (bufSamples - n) * sizeof(short));

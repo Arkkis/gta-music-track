@@ -5,6 +5,10 @@ Changes not yet in a release wait under Unreleased.
 
 ## Unreleased
 
+## 1.1.1
+
+- Internet radio no longer has small constant cuts. The decoder dropped about one MP3 frame in ten, and now drops none. Stations also keep a 2 second buffer and never skip ahead.
+
 ## 1.1.0
 
 - Internet radio in GTA III, Vice City and San Andreas: the stations listed in `scripts\musictrack-radio.txt` (`Name | URL`, one per line) come after the game's own stations when you change the station in a car (after the MP3 player in Vice City, after the User Track Player in San Andreas), then radio off. They play on the music track at the game's music volume, with their names shown like the game's. Ships with 14 Finnish stations. MP3 streams only.
