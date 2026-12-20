@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include <stdint.h>
 #include "ring.h"
 
 void Log(const char *fmt, ...);
@@ -94,6 +95,25 @@ RadioLoad(void)
 }
 
 int RadioCount(void) { return optRadio ? stationCount : 0; }
+
+// coop.cpp's names for a station across the two players' lists: its address' FNV-1a (never 0: 0 is none)
+uint32_t
+RadioHash(int sel)
+{
+	if(sel < 0 || sel >= stationCount) return 0;
+	uint32_t h = 2166136261u;
+	for(const char *c = stations[sel].url; *c; c++) h = (h ^ (BYTE)*c) * 16777619u;
+	return h ? h : 1;
+}
+int
+RadioByHash(uint32_t hash)
+{
+	for(int i = 0; hash && i < RadioCount(); i++)
+		if(RadioHash(i) == hash) return i;
+	return -1;
+}
+int CoopRadioFrame(int sel, const float *pos, bool passenger);
+bool CoopLinked(void);
 
 static int urlOf = -1;	// the station the helper was last told the address of
 
@@ -224,7 +244,7 @@ enum : uintptr_t {
 	ADDR_UserPause = 0x95CD7C, ADDR_CodePause = 0x95CDB1, ADDR_TimeMs = 0x885B48,	// CTimer
 	ADDR_MissionAudioPlaying = 0x885AAD,	// AudioManager's mission audio's play status (1 playing): the music ducks to 25 %
 	SITE_CdWait = 0x40604A, SLOT_WaitForSingleObject = 0x61D418,	// CdStreamSync's wait
-	FN_FindPlayerVehicle = 0x4A10C0,
+	FN_FindPlayerVehicle = 0x4A10C0, FN_FindPlayerPed = 0x4A1150,
 	FN_IsMP3RadioChannelAvailable = 0x566490,	// cSampleManager
 	FN_IsStreamPlaying = 0x568290, FN_StopStreamedFile = 0x5680E0,	// cSampleManager(stream)
 	FN_RadioShown = 0x57E4B0,	// cMusicManager: whether the station name may show (a player in a vehicle with a radio)
@@ -248,7 +268,7 @@ enum : uintptr_t {
 	SITE_ServiceAmbience = 0x57DC95,	// in cMusicManager::ServiceGameMode
 	SITE_DisplayRadioStationName = 0x48E400,	// in the HUD's drawing
 };
-enum { POLICE = 10, OFF = 11, AMBIENT_WATER = 12, vehStation = 0x229, firstNet = 100 };
+enum { POLICE = 10, OFF = 11, AMBIENT_WATER = 12, vehStation = 0x229, vehDriver = 0x1A4, firstNet = 100 };
 
 typedef void (__thiscall *VoidFn)(void *);
 typedef BYTE (__thiscall *TuneFn)(void *);
@@ -256,6 +276,7 @@ static VoidFn realService, realAmbience, realDisplay;
 static TuneFn realNext;
 static int netSel = -1;	// our station on, or -1
 static BYTE *netVeh;	// in this vehicle
+static int peerSel = -1;	// the co-op driver's station, which we hear as the passenger (coop.cpp), or -1
 
 static int &Presses(void) { return *(int *)ADDR_NumRetunePresses; }
 static BYTE *PlayerVehicle(void) { return ((BYTE *(__cdecl *)(void))FN_FindPlayerVehicle)(); }
@@ -299,7 +320,7 @@ static void __fastcall
 AmbienceHook(void *mm, void *)
 {
 	BYTE *m = (BYTE *)mm;
-	if(!NetActive() || m[3] < OFF) { realAmbience(mm); return; }
+	if(!(NetActive() || peerSel >= 0) || m[3] < OFF) { realAmbience(mm); return; }
 	void *sm = (void *)ADDR_SampleManager;
 	if(((bool (__thiscall *)(void *, int))FN_IsStreamPlaying)(sm, 0)) ((void (__thiscall *)(void *, int))FN_StopStreamedFile)(sm, 0);
 	m[3] = OFF;
@@ -316,6 +337,7 @@ static bool
 SelAllowed(void *mm)
 {
 	BYTE *v = PlayerVehicle();
+	if(v && CoopLinked() && *(BYTE **)(v + vehDriver) != ((BYTE *(__cdecl *)(void))FN_FindPlayerPed)()) return false;	// the driver's radio
 	return v && DialAt(v) >= 0 && ((BYTE *)mm)[3] != POLICE && !*(BYTE *)ADDR_UserPause && !*(BYTE *)ADDR_CodePause &&
 		!*(BYTE *)ADDR_MenuOn && *(BYTE *)ADDR_Cutscene != 1 && ((bool (__thiscall *)(void *))FN_RadioShown)(mm);
 }
@@ -331,8 +353,9 @@ DisplayHook(void *mm, void *)
 		return;
 	}
 	int n = RadioCount(), presses = Presses(), last = DialLast();
-	bool net = NetActive();
-	int s = net ? firstNet + netSel : m[3] == AMBIENT_WATER ? OFF : m[3];
+	int own = NetActive() ? netSel : peerSel;	// a co-op passenger: the driver's station's name
+	bool net = own >= 0;
+	int s = net ? firstNet + own : m[3] == AMBIENT_WATER ? OFF : m[3];
 	if(!n || (!net && !presses) || (s > OFF && s < firstNet) || s == POLICE) { realDisplay(mm); return; }
 	for(int p = 0; p < presses; p++)
 		s = s >= firstNet ? (s + 1 - firstNet < n ? s + 1 : OFF) : s == OFF ? 0 : s == last ? firstNet : s + 1;
@@ -360,9 +383,14 @@ ServiceHook(void *mm, void *)
 	if(NewGame(*(DWORD *)ADDR_TimeMs)) { netSel = -1; netVeh = nullptr; }
 	BYTE *v = PlayerVehicle();
 	if(netSel >= 0 && v && v != netVeh) netSel = -1;	// another vehicle: its own station
+	BYTE *ped = ((BYTE *(__cdecl *)(void))FN_FindPlayerPed)();
+	bool driver = v && ped && *(BYTE **)(v + vehDriver) == ped;
+	if(v && !driver && CoopLinked()) netSel = -1;	// a co-op passenger: the driver's station
+	peerSel = CoopRadioFrame(driver && NetActive() ? netSel : -1, v ? (float *)(v + 0x34) : nullptr,
+		v && ped && !driver && v[vehStation] == OFF);
 	BYTE *m = (BYTE *)mm, *sm = (BYTE *)ADDR_SampleManager;
-	bool on = m[0] && !m[1] && m[2] == 1 && !*(BYTE *)ADDR_UserPause && !*(BYTE *)ADDR_CodePause && NetActive();
-	int sel = on ? netSel : -1;
+	bool on = m[0] && !m[1] && m[2] == 1 && !*(BYTE *)ADDR_UserPause && !*(BYTE *)ADDR_CodePause && (NetActive() || peerSel >= 0);
+	int sel = !on ? -1 : NetActive() ? netSel : peerSel;
 	if(sel >= 0 && sel != urlOf && lastPressAt && now - lastPressAt < HOLD_MS) sel = -1;	// still tapping through
 	static float duck = 1;
 	duck = Duck(duck, *(BYTE *)ADDR_MissionAudioPlaying == 1 ? 0.25f : 1.0f);
@@ -450,7 +478,7 @@ enum : uintptr_t {
 	SITE_DisplayRadioStationName = 0x4A64B9,	// in the HUD's drawing
 	SITE_UpdateMouse = 0x4AB6CA, SITE_UpdatePad = 0x4AB714,	// in CPad::UpdatePads, pad 0's
 };
-enum { OFF = 10, AMBSIL = 22, POLICE = 23, TAXI = 24, vehStation = 0x23C, mmTrack = 0x3984, mmMode = 0x398D,
+enum { OFF = 10, AMBSIL = 22, POLICE = 23, TAXI = 24, vehStation = 0x23C, vehDriver = 0x1A8, mmTrack = 0x3984, mmMode = 0x398D,
 	mmAnnouncing = 0xC };	// cMusicManager: an announcement (the bridges, ...) in place of the radio
 
 typedef void (__thiscall *VoidFn)(void *);
@@ -459,6 +487,7 @@ static VoidFn realService, realAmbience, realDisplay;
 static TuneFn realNext;
 static int netSel = -1;	// our station on, or -1
 static BYTE *netVeh;	// in this vehicle
+static int peerSel = -1;	// the co-op driver's station, which we hear as the passenger (coop.cpp), or -1
 
 static int &Presses(void) { return *(int *)ADDR_NumRetunePresses; }
 static BYTE *PlayerVehicle(void) { return ((BYTE *(__cdecl *)(void))FN_FindPlayerVehicle)(); }
@@ -495,6 +524,7 @@ static bool
 SelAllowed(void *mm)
 {
 	BYTE *v = PlayerVehicle();
+	if(v && CoopLinked() && *(BYTE **)(v + vehDriver) != ((BYTE *(__cdecl *)(void))FN_FindPlayerPed)()) return false;	// the driver's radio
 	unsigned t = Track(mm);
 	return v && DialAt(v) >= 0 && t != POLICE && t != TAXI && !*(BYTE *)ADDR_MouseMenu && RadioShown();
 }
@@ -533,7 +563,7 @@ static void __fastcall
 AmbienceHook(void *mm, void *)
 {
 	realAmbience(mm);
-	if(NetActive()) Track(mm) = AMBSIL;
+	if(NetActive() || peerSel >= 0) Track(mm) = AMBSIL;
 }
 
 static void __fastcall
@@ -545,6 +575,7 @@ DisplayHook(void *mm, void *)
 	}
 	BYTE *v = PlayerVehicle();
 	int presses = Presses(), to = (presses || NetActive()) ? Target() : -1;
+	if(to < 0 && v && peerSel >= 0 && peerSel < RadioCount()) to = DialLast() + 1 + peerSel;	// a co-op passenger: the driver's station's name
 	if(to < 0 || !v) { realDisplay(mm); return; }
 	int last = DialLast(), total = DialTotal();
 	int shown = to <= last ? to : to == total - 1 ? OFF : 0;	// ours: as the first station, its name through CText::Get
@@ -571,9 +602,14 @@ ServiceHook(void *mm, void *)
 	if(NewGame(*(DWORD *)ADDR_TimeMs)) { netSel = -1; netVeh = nullptr; }
 	BYTE *v = PlayerVehicle();
 	if(netSel >= 0 && v && v != netVeh) netSel = -1;
+	BYTE *ped = ((BYTE *(__cdecl *)(void))FN_FindPlayerPed)();
+	bool driver = v && ped && *(BYTE **)(v + vehDriver) == ped;
+	if(v && !driver && CoopLinked()) netSel = -1;	// a co-op passenger: the driver's station
+	peerSel = CoopRadioFrame(driver && NetActive() ? netSel : -1, v ? (float *)(v + 0x34) : nullptr,
+		v && ped && !driver && v[vehStation] == OFF);
 	BYTE *m = (BYTE *)mm, *sm = (BYTE *)ADDR_SampleManager;
-	bool on = m[0] && !m[1] && m[mmMode] == 1 && !*(BYTE *)ADDR_UserPause && !*(BYTE *)ADDR_CodePause && NetActive();
-	int sel = on ? netSel : -1;
+	bool on = m[0] && !m[1] && m[mmMode] == 1 && !*(BYTE *)ADDR_UserPause && !*(BYTE *)ADDR_CodePause && (NetActive() || peerSel >= 0);
+	int sel = !on ? -1 : NetActive() ? netSel : peerSel;
 	if(sel >= 0 && sel != urlOf && lastPressAt && now - lastPressAt < HOLD_MS) sel = -1;
 	// the game's ducking: none during an announcement (it plays in the radio's place), 25 % under mission speech
 	float target = 1;

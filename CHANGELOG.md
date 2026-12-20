@@ -5,6 +5,10 @@ Changes not yet in a release wait under Unreleased.
 
 ## Unreleased
 
+## 1.2.0
+
+- With the co-op mod (GTA III and Vice City), a passenger now hears the internet station the other player is driving with, from their own `musictrack-radio.txt` (both players need the station listed), and sees its name come up when it changes. Before, the passenger rode in silence.
+
 ## 1.1.1
 
 - Internet radio no longer has small constant cuts. The decoder dropped about one MP3 frame in ten, and now drops none. Stations also keep a 2 second buffer and never skip ahead.

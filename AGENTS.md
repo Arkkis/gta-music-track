@@ -165,6 +165,17 @@ driver crashed mss32. Both drivers must be DirectSound, hence the creation handl
   (without playerid: 404; streaming.radioplay.fi / sharp-stream direct give the same fallback loop for every station); an
   ad preroll plays on each connect. YLE (AAC/HLS) and Nelonen (HLS AAC) have no MP3.
 
+## Co-op (III and VC, `src/coop.cpp`)
+
+- A co-op extra (gta-coop-core `docs/PLUGINS.md`: feature bit 18, block tag 129), registered through the exported
+  `CoopPluginInit`. While an internet station plays the vehicle's station is radio off, and co-op copies that to the passenger.
+- Block (17 bytes): version 1, the FNV-1a of the playing station's URL (0: none; sent only as the driver), the vehicle's position.
+  A passenger (not the vehicle's driver, station radio off) within 8 m of the other side's vehicle plays the station with that hash
+  from its own list (`peerSel` in each game's ServiceHook; the ambience goes silent as for our own). Older than 1.5 s: ignored.
+- The co-op passenger's radio key is co-op's (masked at 0x5FB7D6 in VC). Our hold-to-open selector bypasses that mask, so
+  `SelAllowed` refuses it while linked (`CoopLinked`) and not the driver, and a linked passenger drops its own `netSel`: the driver
+  picks, as co-op syncs the game's stations.
+
 ## Test switches (the 1.0 exes)
 
 Debug build only (`tools/build.sh`); new switches go through `TestEnv()`, so the release build drops them. `MUSICTRACK_DEBUG` stays in both.
